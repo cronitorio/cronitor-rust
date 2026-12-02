@@ -28,6 +28,7 @@ mod error;
 mod http;
 mod job;
 mod monitor;
+mod tls;
 mod yaml_config;
 
 pub use api::{ListOptions, PutOptions};

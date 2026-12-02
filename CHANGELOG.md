@@ -9,10 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- HTTPS connections use `rustls` with the `aws-lc-rs` crypto provider and offer the
-  `X25519MLKEM768` hybrid post-quantum key exchange first. Building from source requires
-  a C compiler (and CMake on targets without `aws-lc-sys` pregenerated bindings and
-  `cc`-based build support).
+- HTTPS connections use `rustls` with the `aws-lc-rs` crypto provider by default (feature
+  `aws-lc-rs`) and offer the `X25519MLKEM768` hybrid post-quantum key exchange first.
+  Building from source requires a C compiler (and CMake on targets without `aws-lc-sys`
+  pregenerated bindings and `cc`-based build support).
+- Added the `ring` feature (`default-features = false, features = ["ring"]`, without
+  post-quantum key exchange) for applications that enable `rustls/ring` and call
+  `rustls::ClientConfig::builder()` without installing a process default via
+  `rustls::crypto::ring::default_provider().install_default()`.
 
 ## [1.0.0] - 2026-09-09
 

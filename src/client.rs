@@ -44,7 +44,9 @@ impl Client {
             ping_base_url: DEFAULT_PING_BASE_URL.to_string(),
             monitor_api_url: DEFAULT_MONITOR_API_URL.to_string(),
             retry_backoff: DEFAULT_RETRY_BACKOFF,
-            agent: ureq::AgentBuilder::new().tls_config(tls_config()).build(),
+            agent: ureq::AgentBuilder::new()
+                .tls_connector(crate::tls::connector())
+                .build(),
             pending_attributes: Arc::new(Mutex::new(Vec::new())),
             config_path: Arc::new(Mutex::new(config_path)),
         }
@@ -120,37 +122,9 @@ impl Client {
     }
 }
 
-fn tls_config() -> Arc<rustls::ClientConfig> {
-    let root_store = rustls::RootCertStore {
-        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
-    };
-    let config = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::aws_lc_rs::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .expect("aws-lc-rs default provider supports TLS 1.2 and TLS 1.3")
-    .with_root_certificates(root_store)
-    .with_no_client_auth();
-    Arc::new(config)
-}
-
 fn trim_slash(mut url: String) -> String {
     while url.ends_with('/') {
         url.pop();
     }
     url
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tls_config_prefers_x25519mlkem768() {
-        let config = tls_config();
-        assert_eq!(
-            config.crypto_provider().kx_groups[0].name(),
-            rustls::NamedGroup::X25519MLKEM768
-        );
-    }
 }

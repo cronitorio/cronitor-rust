@@ -15,9 +15,14 @@ categories = ["development-tools", "web-programming::http-client"]
 [lib]
 name = "cronitor"
 
+[features]
+default = ["aws-lc-rs"]
+aws-lc-rs = ["rustls/aws_lc_rs", "rustls/prefer-post-quantum"]
+ring = ["rustls/ring"]
+
 [dependencies]
-ureq = { version = "2.10", features = ["json"] }
-rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12", "logging"] }
+ureq = { version = "2.10", default-features = false, features = ["json", "gzip"] }
+rustls = { version = "0.23.22", default-features = false, features = ["std", "tls12", "logging"] }
 webpki-roots = "0.26"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

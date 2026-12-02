@@ -37,6 +37,12 @@ let result = tokio::task::spawn_blocking(move || {
 }).await?;
 ```
 
+### TLS
+
+HTTPS uses `rustls` with the `aws-lc-rs` crypto provider by default and offers `X25519MLKEM768` hybrid post-quantum key exchange. Building requires a C compiler (and CMake on targets without `aws-lc-sys` prebuilt bindings).
+
+If your application enables `rustls`'s `ring` feature and calls `rustls::ClientConfig::builder()`, either install a process default (`rustls::crypto::ring::default_provider().install_default()`) or depend on `cronitor-sdk` with `default-features = false, features = ["ring"]` (no post-quantum key exchange in that mode).
+
 ## Monitoring Background Jobs
 
 #### Manual Integration
