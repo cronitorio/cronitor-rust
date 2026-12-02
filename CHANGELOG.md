@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [2.0.0] - 2026-12-02
 
 ### Changed
 
@@ -17,6 +17,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   post-quantum key exchange) for applications that enable `rustls/ring` and call
   `rustls::ClientConfig::builder()` without installing a process default via
   `rustls::crypto::ring::default_provider().install_default()`.
+
+### Migrating from 1.x
+
+This is a breaking change. HTTPS now uses `rustls` with the `aws-lc-rs` provider by default and offers the `X25519MLKEM768` hybrid post-quantum key exchange. Building from source requires a C compiler (and CMake on targets without `aws-lc-sys` pregenerated bindings).
+
+Applications that enable `rustls`' `ring` feature themselves and call `rustls::ClientConfig::builder()` without setting a provider will panic. Fix: call `rustls::crypto::ring::default_provider().install_default()` (or the `aws-lc-rs` one) at startup, or depend on the SDK with `default-features = false, features = ["ring"]` (no post-quantum key exchange in that mode).
 
 ## [1.0.0] - 2026-09-09
 

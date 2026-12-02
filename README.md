@@ -23,7 +23,7 @@ or add it to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-cronitor-sdk = "1"
+cronitor-sdk = "2"
 ```
 
 The package is published as `cronitor-sdk` but the library is named `cronitor`, so import it as `use cronitor::...`.
