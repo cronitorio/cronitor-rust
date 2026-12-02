@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- HTTPS connections use `rustls` with the `aws-lc-rs` crypto provider and offer the
+  `X25519MLKEM768` hybrid post-quantum key exchange first. Building from source requires
+  a C compiler (and CMake on targets without `aws-lc-sys` pregenerated bindings and
+  `cc`-based build support).
+
 ## [1.0.0] - 2026-09-09
 
 ### Added
