@@ -44,7 +44,9 @@ impl Client {
             ping_base_url: DEFAULT_PING_BASE_URL.to_string(),
             monitor_api_url: DEFAULT_MONITOR_API_URL.to_string(),
             retry_backoff: DEFAULT_RETRY_BACKOFF,
-            agent: ureq::AgentBuilder::new().build(),
+            agent: ureq::AgentBuilder::new()
+                .tls_connector(crate::tls::connector())
+                .build(),
             pending_attributes: Arc::new(Mutex::new(Vec::new())),
             config_path: Arc::new(Mutex::new(config_path)),
         }
