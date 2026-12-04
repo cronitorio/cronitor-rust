@@ -6,12 +6,14 @@
 
 use std::backtrace::Backtrace;
 use std::cell::RefCell;
-use std::collections::hash_map::RandomState;
+use std::collections::hash_map::{DefaultHasher, RandomState};
 use std::error::Error as StdError;
 use std::fmt::{self, Debug, Display, Write};
-use std::hash::{BuildHasher, Hasher};
+use std::hash::{BuildHasher, Hash, Hasher};
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Once;
+use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Map, Value};
@@ -35,6 +37,10 @@ const MAX_FIELD_LENGTH: usize = 255;
 const MAX_TYPE_LENGTH: usize = 128;
 const MAX_MECHANISM_LENGTH: usize = 64;
 const MAX_CHAINED_ERRORS: usize = 10;
+/// How many captured errors one job run remembers, to not send them twice.
+const MAX_REMEMBERED_CAPTURES: usize = 1000;
+/// How long a failed job waits for its event to be sent.
+const JOB_FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
 /// Containers nested deeper than this inside one `extra` value are replaced by a note.
 const MAX_EXTRA_DEPTH: usize = 10;
 
@@ -146,15 +152,132 @@ impl CaptureOptions {
     }
 }
 
-/// The run that captures on this thread are bound to.
+/// A job running on this thread: what its captures are bound to, and the
+/// errors captured during the run.
 struct JobFrame {
     monitor: String,
     series: String,
     env: Option<String>,
+    capture_panics: bool,
+    captured: Vec<u64>,
 }
 
 thread_local! {
     static JOBS: RefCell<Vec<JobFrame>> = const { RefCell::new(Vec::new()) };
+    /// The stack of the latest panic on this thread, recorded by the panic hook.
+    static PANIC_STACK: RefCell<Option<Backtrace>> = const { RefCell::new(None) };
+}
+
+/// Marks a job as running on this thread until it is dropped.
+pub(crate) struct JobGuard {
+    entered: bool,
+}
+
+/// Bind captures on this thread to a run of `monitor`. With `capture_panics`
+/// the stack of a panic in the job is recorded for [`Client::capture_job_failure`].
+pub(crate) fn enter_job(
+    monitor: &str,
+    series: &str,
+    env: Option<&str>,
+    capture_panics: bool,
+) -> JobGuard {
+    if capture_panics {
+        install_panic_hook();
+    }
+    take_panic_stack();
+    let frame = JobFrame {
+        monitor: monitor.to_string(),
+        series: series.to_string(),
+        env: env.map(str::to_string),
+        capture_panics,
+        captured: Vec::new(),
+    };
+    let entered = JOBS
+        .try_with(|jobs| {
+            jobs.try_borrow_mut()
+                .map(|mut jobs| jobs.push(frame))
+                .is_ok()
+        })
+        .unwrap_or(false);
+    JobGuard { entered }
+}
+
+impl Drop for JobGuard {
+    fn drop(&mut self) {
+        if self.entered {
+            let _ = JOBS.try_with(|jobs| jobs.try_borrow_mut().map(|mut jobs| jobs.pop()));
+        }
+    }
+}
+
+/// Chain a panic hook, once per process, that records the stack of a panic
+/// on a thread where a job with capture is running. The hook that was
+/// installed before it runs after it, for every panic.
+fn install_panic_hook() {
+    static INSTALL: Once = Once::new();
+    if thread::panicking() {
+        return;
+    }
+    INSTALL.call_once(|| {
+        let previous = panic::take_hook();
+        panic::set_hook(Box::new(move |info| {
+            record_panic_stack();
+            previous(info);
+        }));
+    });
+}
+
+fn record_panic_stack() {
+    let wanted = JOBS
+        .try_with(|jobs| {
+            jobs.try_borrow()
+                .is_ok_and(|jobs| jobs.iter().any(|job| job.capture_panics))
+        })
+        .unwrap_or(false);
+    if wanted {
+        let stack = Backtrace::force_capture();
+        let _ =
+            PANIC_STACK.try_with(|slot| slot.try_borrow_mut().map(|mut slot| *slot = Some(stack)));
+    }
+}
+
+fn take_panic_stack() -> Option<Backtrace> {
+    PANIC_STACK
+        .try_with(|slot| slot.try_borrow_mut().ok().and_then(|mut slot| slot.take()))
+        .ok()
+        .flatten()
+}
+
+fn text_hash(text: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Note in every job running on this thread that an error with this text was sent.
+fn remember_captured(text: &str) {
+    let hash = text_hash(text);
+    let _ = JOBS.try_with(|jobs| {
+        if let Ok(mut jobs) = jobs.try_borrow_mut() {
+            for job in jobs.iter_mut() {
+                if job.captured.len() < MAX_REMEMBERED_CAPTURES {
+                    job.captured.push(hash);
+                }
+            }
+        }
+    });
+}
+
+/// True when an error with this text was sent during the innermost job on this thread.
+fn captured_in_job(text: &str) -> bool {
+    let hash = text_hash(text);
+    JOBS.try_with(|jobs| {
+        jobs.try_borrow()
+            .ok()
+            .and_then(|jobs| jobs.last().map(|job| job.captured.contains(&hash)))
+            .unwrap_or(false)
+    })
+    .unwrap_or(false)
 }
 
 /// The monitor, series and environment an event is sent with: explicit values
@@ -195,6 +318,19 @@ impl Mechanism {
         kind: "generic",
         handled: true,
     };
+    /// An error or panic that failed a job.
+    const JOB: Self = Self {
+        kind: "cronitor.job",
+        handled: false,
+    };
+}
+
+/// What made a job fail.
+pub(crate) enum Failure {
+    /// The job returned an error of the type with this `std::any::type_name`.
+    Error(&'static str),
+    /// The job panicked.
+    Panic,
 }
 
 impl Client {
@@ -231,10 +367,11 @@ impl Client {
         }
         let frames = stack::frames(&Backtrace::force_capture(), false);
         let (module, name) = type_of(error);
+        let text = display_text(error);
         let mut values = vec![exception_value(
             &name,
             module,
-            &display_text(error),
+            &text,
             Mechanism::MANUAL,
             frames,
         )];
@@ -252,7 +389,58 @@ impl Client {
         values.reverse();
         let (event_id, mut event) = self.base_event(options, Level::Error, bound);
         event.insert("exception".into(), json!({"values": values}));
-        self.submit(event_id, event)
+        let event_id = self.submit(event_id, event)?;
+        remember_captured(&text);
+        Some(event_id)
+    }
+
+    /// Send the error or panic that failed the job running on this thread as
+    /// an unhandled event, then wait a bounded time for it to be sent.
+    ///
+    /// Sends nothing when no ingest key is set, or when an error with the
+    /// same text was sent during this run of the job. `text` is the `Display`
+    /// text of the error or the panic message.
+    pub(crate) fn capture_job_failure(
+        &self,
+        failure: Failure,
+        text: &str,
+        monitor: &str,
+        series: &str,
+        env: Option<&str>,
+    ) {
+        let event_id = guarded(|| {
+            if !self.transport.configured() || captured_in_job(text) || !self.transport.ready() {
+                return None;
+            }
+            let (module, name, frames) = match failure {
+                Failure::Error(type_name) => {
+                    let (module, name) = match unboxed(type_name) {
+                        dynamic if dynamic.starts_with("dyn ") => (None, "Error"),
+                        concrete => split_type_name(concrete),
+                    };
+                    let stack = Backtrace::force_capture();
+                    (module, name, stack::frames(&stack, false))
+                }
+                Failure::Panic => {
+                    let frames = match take_panic_stack() {
+                        Some(stack) => stack::frames(&stack, true),
+                        None => stack::frames(&Backtrace::force_capture(), false),
+                    };
+                    (None, "panic", frames)
+                }
+            };
+            let values = [exception_value(name, module, text, Mechanism::JOB, frames)];
+            let options = CaptureOptions::new().series(series);
+            let (event_id, mut event) =
+                self.base_event(options, Level::Error, Some((monitor, env)));
+            event.insert("exception".into(), json!({"values": values}));
+            let event_id = self.submit(event_id, event)?;
+            remember_captured(text);
+            Some(event_id)
+        });
+        if event_id.is_some() {
+            self.transport.flush(JOB_FLUSH_TIMEOUT);
+        }
     }
 
     /// Send a message event. Returns the event id, or `None` when the event
@@ -439,13 +627,7 @@ fn exception_value(
 
 /// The module path and name of an error's type.
 fn type_of<E: StdError + ?Sized>(error: &E) -> (Option<&'static str>, String) {
-    let mut full = std::any::type_name::<E>().trim_start_matches('&');
-    while let Some(boxed) = full
-        .strip_prefix("alloc::boxed::Box<")
-        .and_then(|inner| inner.strip_suffix('>'))
-    {
-        full = boxed;
-    }
+    let full = unboxed(std::any::type_name::<E>());
     if full.starts_with("dyn ") {
         return (None, debug_type_name(error));
     }
@@ -453,9 +635,23 @@ fn type_of<E: StdError + ?Sized>(error: &E) -> (Option<&'static str>, String) {
     (module, name.to_string())
 }
 
+/// A type name without leading `&` and `Box<..>` wrappers.
+fn unboxed(mut full: &str) -> &str {
+    loop {
+        full = full.trim_start_matches('&');
+        match full
+            .strip_prefix("alloc::boxed::Box<")
+            .and_then(|inner| inner.strip_suffix('>'))
+        {
+            Some(inner) => full = inner,
+            None => return full,
+        }
+    }
+}
+
 /// Split `std::io::error::Error` into `std::io::error` and `Error`. Generic
 /// arguments stay with the name.
-pub(crate) fn split_type_name(full: &str) -> (Option<&str>, &str) {
+fn split_type_name(full: &str) -> (Option<&str>, &str) {
     let full = full.trim_start_matches('&');
     let path_end = full.find('<').unwrap_or(full.len());
     match full[..path_end].rfind("::") {

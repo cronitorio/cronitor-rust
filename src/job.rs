@@ -5,6 +5,7 @@ use std::panic::{self, AssertUnwindSafe};
 
 use serde_json::Value;
 
+use crate::capture::{enter_job, Failure};
 use crate::http::describe;
 use crate::monitor::unix_time;
 use crate::util::{display_text, truncate};
@@ -20,6 +21,7 @@ pub struct JobOptions {
     env: Option<String>,
     log_output: bool,
     attributes: Option<Value>,
+    capture_exceptions: Option<bool>,
 }
 
 impl JobOptions {
@@ -30,6 +32,7 @@ impl JobOptions {
             env: None,
             log_output: true,
             attributes: None,
+            capture_exceptions: None,
         }
     }
 
@@ -43,6 +46,13 @@ impl JobOptions {
     /// (default `true`).
     pub fn log_output(mut self, log_output: bool) -> Self {
         self.log_output = log_output;
+        self
+    }
+
+    /// Whether an error or panic that fails this job is captured as an error
+    /// event. The default is [`crate::Config::capture_exceptions`].
+    pub fn capture_exceptions(mut self, capture_exceptions: bool) -> Self {
+        self.capture_exceptions = Some(capture_exceptions);
         self
     }
 
@@ -64,6 +74,25 @@ impl Client {
     /// A panic inside the closure sends a `fail` ping and then resumes.
     ///
     /// Ping failures are logged and never affect the returned result.
+    ///
+    /// # Error tracking
+    ///
+    /// With an ingest key ([`crate::Config::with_ingest_key`]) a job that
+    /// fails also sends one unhandled error event after its `fail` ping, bound
+    /// to the same monitor and run. The wrapper waits up to 2 seconds for
+    /// that event to be sent before it returns. For an `Err` the event has
+    /// the type name and `Display` text of the error and the stack of the
+    /// code that called the job; for a panic it has the stack of the panic.
+    /// An error with the same text that the closure passed to
+    /// [`Client::capture_error`] on this thread, or that an inner job sent, is
+    /// not sent again. Turn this off with
+    /// [`JobOptions::capture_exceptions`] or
+    /// [`crate::Config::with_capture_exceptions`].
+    ///
+    /// Captures made on the job's thread while it runs are bound to its
+    /// monitor and run. Other threads are not: pass
+    /// [`crate::CaptureOptions::monitor`] and
+    /// [`crate::CaptureOptions::series`] there.
     pub fn job<T, E, F>(&self, key: impl Into<String>, f: F) -> std::result::Result<T, E>
     where
         F: FnOnce() -> std::result::Result<T, E>,
@@ -88,7 +117,13 @@ impl Client {
             monitor = monitor.with_env(env);
         }
 
+        let capture = options
+            .capture_exceptions
+            .unwrap_or_else(|| self.config.capture_exceptions())
+            && self.transport.configured();
         let start = unix_time();
+        let series = start.to_string();
+        let running = enter_job(monitor.key(), &series, monitor.env(), capture);
         send_ping(&monitor, PingOptions::new().state(State::Run).series(start));
 
         let outcome = panic::catch_unwind(AssertUnwindSafe(f));
@@ -111,7 +146,12 @@ impl Client {
                 Ok(out)
             }
             Ok(Err(err)) => {
-                finish(State::Fail, Some(display_text(&err)));
+                let text = display_text(&err);
+                finish(State::Fail, Some(text.clone()));
+                if capture {
+                    let failure = Failure::Error(std::any::type_name::<E>());
+                    self.capture_job_failure(failure, &text, monitor.key(), &series, monitor.env());
+                }
                 Err(err)
             }
             Err(payload) => {
@@ -122,7 +162,17 @@ impl Client {
                 } else {
                     "job panicked".to_string()
                 };
-                finish(State::Fail, Some(message));
+                finish(State::Fail, Some(message.clone()));
+                if capture {
+                    self.capture_job_failure(
+                        Failure::Panic,
+                        &message,
+                        monitor.key(),
+                        &series,
+                        monitor.env(),
+                    );
+                }
+                drop(running);
                 panic::resume_unwind(payload)
             }
         }

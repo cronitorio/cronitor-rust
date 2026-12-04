@@ -58,6 +58,7 @@ pub struct Envelope {
     pub item: Value,
     pub event: Value,
     pub event_bytes: usize,
+    pub received: std::time::Instant,
 }
 
 static ENVELOPES: Mutex<Vec<Envelope>> = Mutex::new(Vec::new());
@@ -107,6 +108,7 @@ fn record_envelope(req: &HttpMockRequest) -> bool {
             item,
             event,
             event_bytes,
+            received: std::time::Instant::now(),
         });
     true
 }
