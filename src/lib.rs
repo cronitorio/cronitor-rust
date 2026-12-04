@@ -33,7 +33,7 @@ mod yaml_config;
 
 pub use api::{ListOptions, PutOptions};
 pub use client::{Client, DEFAULT_MONITOR_API_URL, DEFAULT_PING_BASE_URL};
-pub use config::{Config, DEFAULT_TIMEOUT};
+pub use config::{Config, DEFAULT_INGEST_TIMEOUT, DEFAULT_INGEST_URL, DEFAULT_TIMEOUT};
 pub use data::MonitorData;
 pub use error::{Error, Result};
 pub use http::USER_AGENT;

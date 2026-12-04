@@ -3,8 +3,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::{Client, Error, MonitorData, Result};
 
-/// Timeout for telemetry pings.
-const PING_TIMEOUT: Duration = Duration::from_secs(5);
+/// Timeout for pause requests.
+const PAUSE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Telemetry event state.
 ///
@@ -208,7 +208,11 @@ impl Monitor {
             return Ok(());
         };
         let url = format!("{}/{}/{}", self.client.ping_base_url, api_key, self.key);
-        let mut req = self.client.agent.get(&url).timeout(PING_TIMEOUT);
+        let mut req = self
+            .client
+            .agent
+            .get(&url)
+            .timeout(self.client.config.ingest_timeout());
         for (name, value) in options.params(self.env()) {
             req = req.query(name, &value);
         }
@@ -243,7 +247,7 @@ impl Monitor {
         let url = format!("{}/pause/{}", self.client.monitor_url(&self.key), hours);
         let req = self
             .client
-            .api_request("GET", &url, api_key, self.api_version(), PING_TIMEOUT);
+            .api_request("GET", &url, api_key, self.api_version(), PAUSE_TIMEOUT);
         let resp = self.client.send(req, None)?;
         if (200..300).contains(&resp.status) {
             Ok(())
