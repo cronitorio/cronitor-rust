@@ -326,3 +326,219 @@ fn envelopes_time_out_after_the_ingest_timeout() {
         started.elapsed()
     );
 }
+
+#[derive(Debug)]
+struct DiskFull;
+
+impl std::fmt::Display for DiskFull {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("disk is full")
+    }
+}
+
+impl std::error::Error for DiskFull {}
+
+/// An error with `depth` causes below it.
+#[derive(Debug)]
+struct ImportFailed {
+    message: String,
+    cause: Option<Box<dyn std::error::Error + Send + Sync>>,
+}
+
+impl ImportFailed {
+    fn chain(depth: usize) -> Self {
+        let cause = depth.checked_sub(1).map(|d| Box::new(Self::chain(d)) as _);
+        Self {
+            message: format!("level {depth}"),
+            cause,
+        }
+    }
+}
+
+impl std::fmt::Display for ImportFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ImportFailed {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.cause.as_deref().map(|cause| cause as _)
+    }
+}
+
+#[test]
+fn capture_error_sends_the_chain_oldest_first_with_the_call_site_stack() {
+    let key = "0000000000000000000000000000000a";
+    let server = MockServer::start();
+    common::collect_envelopes(&server, "/e", 200);
+    let client = client_for(&server, key);
+    let error = ImportFailed {
+        message: "import failed".into(),
+        cause: Some(Box::new(DiskFull)),
+    };
+
+    let event_id = client.capture_error(&error, CaptureOptions::new()).unwrap();
+    assert!(client.flush(FLUSH));
+
+    let event = &common::events(key)[0];
+    assert_eq!(event["event_id"], event_id.as_str());
+    assert_eq!(event["level"], "error");
+    assert!(event.get("message").is_none());
+    let values = event["exception"]["values"].as_array().unwrap();
+    assert_eq!(values.len(), 2, "{values:?}");
+    let (cause, raised) = (&values[0], &values[1]);
+    let mechanism = json!({"type": "generic", "handled": true});
+    assert_eq!(cause["type"], "DiskFull");
+    assert_eq!(cause["value"], "disk is full");
+    assert_eq!(cause["mechanism"], mechanism);
+    assert!(cause.get("stacktrace").is_none());
+    assert_eq!(raised["type"], "ImportFailed");
+    assert_eq!(raised["module"], "capture");
+    assert_eq!(raised["value"], "import failed");
+    assert_eq!(raised["mechanism"], mechanism);
+
+    let frames = raised["stacktrace"]["frames"].as_array().unwrap();
+    let functions: Vec<&str> = frames
+        .iter()
+        .map(|f| f["function"].as_str().unwrap())
+        .collect();
+    assert!(
+        !functions.iter().any(|f| f.contains("cronitor::")),
+        "SDK frames are left out: {functions:?}"
+    );
+    let call_site = frames.last().unwrap();
+    assert!(
+        functions
+            .last()
+            .unwrap()
+            .contains("capture_error_sends_the_chain"),
+        "the newest frame is the caller: {functions:?}"
+    );
+    assert_eq!(call_site["filename"], "tests/capture.rs");
+    assert_eq!(call_site["abs_path"], "tests/capture.rs");
+    assert_eq!(call_site["in_app"], true);
+    assert!(call_site["lineno"].as_u64().unwrap() > 1);
+    assert!(
+        call_site["context_line"]
+            .as_str()
+            .unwrap()
+            .contains("client.capture_error(&error"),
+        "{call_site}"
+    );
+    assert_eq!(call_site["pre_context"].as_array().unwrap().len(), 5);
+    assert_eq!(call_site["post_context"].as_array().unwrap().len(), 5);
+    assert!(call_site.get("vars").is_none());
+    assert!(frames.iter().any(|f| f["in_app"] == false), "{functions:?}");
+}
+
+#[test]
+fn capture_error_names_a_dyn_error_from_its_debug_form() {
+    let key = "0000000000000000000000000000000b";
+    let server = MockServer::start();
+    common::collect_envelopes(&server, "/e", 200);
+    let client = client_for(&server, key);
+
+    let parse: Box<dyn std::error::Error + Send + Sync> = Box::new("x".parse::<u32>().unwrap_err());
+    let text: Box<dyn std::error::Error> = "plain text".into();
+    client
+        .capture_error(&*parse, CaptureOptions::new())
+        .unwrap();
+    client
+        .capture_error(text.as_ref(), CaptureOptions::new().level(Level::Fatal))
+        .unwrap();
+    assert!(client.flush(FLUSH));
+
+    let events = common::events(key);
+    let parse = &events[0]["exception"]["values"][0];
+    assert_eq!(parse["type"], "ParseIntError");
+    assert_eq!(parse["value"], "invalid digit found in string");
+    let text = &events[1]["exception"]["values"][0];
+    assert_eq!(text["type"], "Error");
+    assert_eq!(text["value"], "plain text");
+    assert_eq!(events[1]["level"], "fatal");
+}
+
+#[test]
+fn capture_error_sends_at_most_ten_chained_errors() {
+    let key = "0000000000000000000000000000000c";
+    let server = MockServer::start();
+    common::collect_envelopes(&server, "/e", 200);
+    let client = client_for(&server, key);
+
+    let monitor = client.monitor("import-orders").with_env("staging");
+    monitor
+        .capture_error(&ImportFailed::chain(14), CaptureOptions::new())
+        .unwrap();
+    assert!(client.flush(FLUSH));
+
+    let event = &common::events(key)[0];
+    let values = event["exception"]["values"].as_array().unwrap();
+    let messages: Vec<&str> = values
+        .iter()
+        .map(|v| v["value"].as_str().unwrap())
+        .collect();
+    assert_eq!(messages.len(), 10);
+    assert_eq!(messages[0], "level 5");
+    assert_eq!(messages[9], "level 14");
+    assert_eq!(event["tags"], json!({"cronitor.monitor": "import-orders"}));
+    assert_eq!(event["environment"], "staging");
+}
+
+#[derive(Debug)]
+enum Hostile {
+    PanicsWhenPrinted,
+    PanicsInSource,
+    Huge,
+}
+
+impl std::fmt::Display for Hostile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Hostile::PanicsWhenPrinted => panic!("cannot be printed"),
+            Hostile::PanicsInSource => f.write_str("source panics"),
+            Hostile::Huge => f.write_str(&"\u{1F980}".repeat(750_000)),
+        }
+    }
+}
+
+impl std::error::Error for Hostile {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Hostile::PanicsInSource => panic!("source cannot be read"),
+            _ => None,
+        }
+    }
+}
+
+#[test]
+fn hostile_errors_never_panic_and_stay_under_one_megabyte() {
+    let key = "0000000000000000000000000000000d";
+    let server = MockServer::start();
+    common::collect_envelopes(&server, "/e", 200);
+    let client = client_for(&server, key);
+
+    client
+        .capture_error(&Hostile::PanicsWhenPrinted, CaptureOptions::new())
+        .unwrap();
+    assert_eq!(
+        client.capture_error(&Hostile::PanicsInSource, CaptureOptions::new()),
+        None
+    );
+    client
+        .capture_error(&Hostile::Huge, CaptureOptions::new())
+        .unwrap();
+    assert!(client.flush(FLUSH));
+
+    let envelopes = common::envelopes(key);
+    assert_eq!(envelopes.len(), 2);
+    let unprintable = &envelopes[0].event["exception"]["values"][0];
+    assert_eq!(unprintable["type"], "Hostile");
+    assert_eq!(unprintable["value"], "<unprintable capture::Hostile>");
+    let huge = &envelopes[1];
+    assert!(huge.event_bytes < 1_000_000, "{} bytes", huge.event_bytes);
+    let value = huge.event["exception"]["values"][0]["value"]
+        .as_str()
+        .unwrap();
+    assert_eq!(value.chars().count(), 4000);
+}

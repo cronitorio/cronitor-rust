@@ -30,6 +30,7 @@ mod http;
 mod ingest;
 mod job;
 mod monitor;
+mod stack;
 mod tls;
 mod util;
 mod yaml_config;

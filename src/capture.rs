@@ -4,9 +4,11 @@
 //! `cronitor.monitor` and `cronitor.series`. Inside [`Client::job`] both are
 //! filled in for captures made on the job's thread.
 
+use std::backtrace::Backtrace;
 use std::cell::RefCell;
 use std::collections::hash_map::RandomState;
-use std::fmt::Display;
+use std::error::Error as StdError;
+use std::fmt::{self, Debug, Display, Write};
 use std::hash::{BuildHasher, Hasher};
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -15,12 +17,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde_json::{json, Map, Value};
 
 use crate::ingest::{format_timestamp, sdk_info};
+use crate::stack;
 use crate::util::{display_text, truncate};
 use crate::{Client, Monitor};
 
 const MONITOR_TAG: &str = "cronitor.monitor";
 const SERIES_TAG: &str = "cronitor.series";
 
+const MAX_VALUE_LENGTH: usize = 4000;
 const MAX_MESSAGE_LENGTH: usize = 4000;
 const MAX_TAGS: usize = 50;
 const MAX_TAG_KEY_LENGTH: usize = 64;
@@ -28,6 +32,9 @@ const MAX_TAG_VALUE_LENGTH: usize = 400;
 const MAX_FINGERPRINT_PARTS: usize = 32;
 const MAX_FINGERPRINT_PART_LENGTH: usize = 1024;
 const MAX_FIELD_LENGTH: usize = 255;
+const MAX_TYPE_LENGTH: usize = 128;
+const MAX_MECHANISM_LENGTH: usize = 64;
+const MAX_CHAINED_ERRORS: usize = 10;
 /// Containers nested deeper than this inside one `extra` value are replaced by a note.
 const MAX_EXTRA_DEPTH: usize = 10;
 
@@ -175,7 +182,79 @@ fn binding(
     (monitor, series, env)
 }
 
+/// How an error reached the SDK.
+#[derive(Clone, Copy)]
+pub(crate) struct Mechanism {
+    kind: &'static str,
+    handled: bool,
+}
+
+impl Mechanism {
+    /// An error the application passed to a capture method.
+    const MANUAL: Self = Self {
+        kind: "generic",
+        handled: true,
+    };
+}
+
 impl Client {
+    /// Send an error event with its chain of [`source`](StdError::source)
+    /// errors (at most 10, oldest cause first) and the stack of this call.
+    /// Returns the event id, or `None` when the event was not queued, for
+    /// example when no ingest key is configured.
+    ///
+    /// Rust errors carry no stack trace, so the frames are those of the code
+    /// that called this method. A `dyn Error` is named after the first word
+    /// of its `Debug` form. Pass a boxed or `anyhow` error as
+    /// `client.capture_error(&*error, ...)` or `error.as_ref()`.
+    ///
+    /// The event is sent from a background thread; this call never blocks on
+    /// the network and never panics.
+    pub fn capture_error<E>(&self, error: &E, options: CaptureOptions) -> Option<String>
+    where
+        E: StdError + ?Sized,
+    {
+        guarded(|| self.send_error(error, options, None))
+    }
+
+    fn send_error<E>(
+        &self,
+        error: &E,
+        options: CaptureOptions,
+        bound: Option<(&str, Option<&str>)>,
+    ) -> Option<String>
+    where
+        E: StdError + ?Sized,
+    {
+        if !self.transport.ready() {
+            return None;
+        }
+        let frames = stack::frames(&Backtrace::force_capture(), false);
+        let (module, name) = type_of(error);
+        let mut values = vec![exception_value(
+            &name,
+            module,
+            &display_text(error),
+            Mechanism::MANUAL,
+            frames,
+        )];
+        let mut cause = error.source();
+        while let Some(error) = cause.filter(|_| values.len() < MAX_CHAINED_ERRORS) {
+            values.push(exception_value(
+                &debug_type_name(error),
+                None,
+                &display_text(error),
+                Mechanism::MANUAL,
+                Vec::new(),
+            ));
+            cause = error.source();
+        }
+        values.reverse();
+        let (event_id, mut event) = self.base_event(options, Level::Error, bound);
+        event.insert("exception".into(), json!({"values": values}));
+        self.submit(event_id, event)
+    }
+
     /// Send a message event. Returns the event id, or `None` when the event
     /// was not queued, for example when no ingest key is configured.
     ///
@@ -299,6 +378,17 @@ impl Client {
 }
 
 impl Monitor {
+    /// [`Client::capture_error`] bound to this monitor and its environment.
+    pub fn capture_error<E>(&self, error: &E, options: CaptureOptions) -> Option<String>
+    where
+        E: StdError + ?Sized,
+    {
+        guarded(|| {
+            let bound = Some((self.key(), self.env()));
+            self.client().send_error(error, options, bound)
+        })
+    }
+
     /// [`Client::capture_message`] bound to this monitor and its environment.
     pub fn capture_message(
         &self,
@@ -318,6 +408,90 @@ fn guarded(capture: impl FnOnce() -> Option<String>) -> Option<String> {
         log::warn!("Cronitor could not capture an event: the capture panicked.");
         None
     })
+}
+
+/// One entry of `exception.values`. `frames` are oldest call first.
+fn exception_value(
+    name: &str,
+    module: Option<&str>,
+    value: &str,
+    mechanism: Mechanism,
+    frames: Vec<Value>,
+) -> Value {
+    let mut out = Map::new();
+    out.insert("type".into(), json!(truncate(name, MAX_TYPE_LENGTH)));
+    out.insert("value".into(), json!(truncate(value, MAX_VALUE_LENGTH)));
+    if let Some(module) = module {
+        out.insert("module".into(), json!(truncate(module, MAX_FIELD_LENGTH)));
+    }
+    out.insert(
+        "mechanism".into(),
+        json!({
+            "type": truncate(mechanism.kind, MAX_MECHANISM_LENGTH),
+            "handled": mechanism.handled,
+        }),
+    );
+    if !frames.is_empty() {
+        out.insert("stacktrace".into(), json!({"frames": frames}));
+    }
+    Value::Object(out)
+}
+
+/// The module path and name of an error's type.
+fn type_of<E: StdError + ?Sized>(error: &E) -> (Option<&'static str>, String) {
+    let mut full = std::any::type_name::<E>().trim_start_matches('&');
+    while let Some(boxed) = full
+        .strip_prefix("alloc::boxed::Box<")
+        .and_then(|inner| inner.strip_suffix('>'))
+    {
+        full = boxed;
+    }
+    if full.starts_with("dyn ") {
+        return (None, debug_type_name(error));
+    }
+    let (module, name) = split_type_name(full);
+    (module, name.to_string())
+}
+
+/// Split `std::io::error::Error` into `std::io::error` and `Error`. Generic
+/// arguments stay with the name.
+pub(crate) fn split_type_name(full: &str) -> (Option<&str>, &str) {
+    let full = full.trim_start_matches('&');
+    let path_end = full.find('<').unwrap_or(full.len());
+    match full[..path_end].rfind("::") {
+        Some(at) => (Some(&full[..at]), &full[at + 2..]),
+        None => (None, full),
+    }
+}
+
+/// The first word of an error's `Debug` form, which for a derived `Debug` is
+/// the name of the type or of the enum variant. `Error` when there is none.
+fn debug_type_name<E: Debug + ?Sized>(error: &E) -> String {
+    /// Keeps the start of the output and stops the formatting after it.
+    struct Start(String);
+
+    impl Write for Start {
+        fn write_str(&mut self, text: &str) -> fmt::Result {
+            self.0.push_str(truncate(text, 2 * MAX_TYPE_LENGTH));
+            if self.0.len() > 2 * MAX_TYPE_LENGTH {
+                return Err(fmt::Error);
+            }
+            Ok(())
+        }
+    }
+
+    let mut start = Start(String::new());
+    let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+        let _ = write!(start, "{error:?}");
+    }));
+    let end = start
+        .0
+        .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .unwrap_or(start.0.len());
+    match &start.0[..end] {
+        "" => "Error".to_string(),
+        name => name.to_string(),
+    }
 }
 
 fn json_safe(value: Value, depth: usize) -> Value {
@@ -365,6 +539,24 @@ fn new_event_id() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn type_names_are_split_into_module_and_name() {
+        assert_eq!(
+            split_type_name("std::io::error::Error"),
+            (Some("std::io::error"), "Error")
+        );
+        assert_eq!(
+            split_type_name("myapp::Failed<alloc::string::String>"),
+            (Some("myapp"), "Failed<alloc::string::String>")
+        );
+        assert_eq!(split_type_name("&str"), (None, "str"));
+        let boxed: Box<std::num::ParseIntError> = Box::new("x".parse::<u8>().unwrap_err());
+        assert_eq!(
+            type_of(&boxed),
+            (Some("core::num::error"), "ParseIntError".to_string())
+        );
+    }
 
     #[test]
     fn event_ids_are_32_hex_characters_and_differ() {
