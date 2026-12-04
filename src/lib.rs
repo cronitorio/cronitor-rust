@@ -29,6 +29,7 @@ mod http;
 mod job;
 mod monitor;
 mod tls;
+mod util;
 mod yaml_config;
 
 pub use api::{ListOptions, PutOptions};

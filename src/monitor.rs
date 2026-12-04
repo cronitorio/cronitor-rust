@@ -91,6 +91,11 @@ impl PingOptions {
         self
     }
 
+    /// The state as it is sent, or `heartbeat` for a ping without one.
+    pub(crate) fn state_name(&self) -> &'static str {
+        self.state.map_or("heartbeat", State::as_str)
+    }
+
     /// The `(name, value)` query parameters for these options.
     fn params(&self, env: Option<&str>) -> Vec<(&'static str, String)> {
         let mut params = Vec::new();

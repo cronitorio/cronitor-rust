@@ -5,8 +5,13 @@ use std::panic::{self, AssertUnwindSafe};
 
 use serde_json::Value;
 
+use crate::http::describe;
 use crate::monitor::unix_time;
-use crate::{Client, PingOptions, PutOptions, Result, State};
+use crate::util::{display_text, truncate};
+use crate::{Client, Monitor, PingOptions, PutOptions, Result, State};
+
+/// Longest message sent with a `complete` or `fail` ping, in characters.
+const MAX_PING_MESSAGE: usize = 2000;
 
 /// Options for [`Client::job_with`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,7 +89,7 @@ impl Client {
         }
 
         let start = unix_time();
-        log_ping_error(monitor.ping(PingOptions::new().state(State::Run).series(start)));
+        send_ping(&monitor, PingOptions::new().state(State::Run).series(start));
 
         let outcome = panic::catch_unwind(AssertUnwindSafe(f));
         let duration = unix_time() - start;
@@ -94,9 +99,9 @@ impl Client {
                 .series(start)
                 .metric("duration", duration);
             if let Some(message) = message {
-                opts = opts.message(message);
+                opts = opts.message(truncate(&message, MAX_PING_MESSAGE));
             }
-            log_ping_error(monitor.ping(opts));
+            send_ping(&monitor, opts);
         };
 
         match outcome {
@@ -106,7 +111,7 @@ impl Client {
                 Ok(out)
             }
             Ok(Err(err)) => {
-                finish(State::Fail, Some(err.to_string()));
+                finish(State::Fail, Some(display_text(&err)));
                 Err(err)
             }
             Err(payload) => {
@@ -181,8 +186,17 @@ impl Client {
     }
 }
 
-fn log_ping_error(result: Result<()>) {
-    if let Err(err) = result {
-        log::error!("cronitor ping failed: {err}");
+/// Send a ping for the job wrapper. A failure is logged and goes no further.
+fn send_ping(monitor: &Monitor, options: PingOptions) {
+    let state = options.state_name();
+    if let Err(err) = monitor.ping(options) {
+        let mut reason = describe(&err);
+        if let Some(api_key) = monitor.api_key().filter(|k| !k.is_empty()) {
+            reason = reason.replace(api_key, "<api key>");
+        }
+        log::error!(
+            "Cronitor could not send the {state} ping for '{}': {reason}",
+            monitor.key()
+        );
     }
 }

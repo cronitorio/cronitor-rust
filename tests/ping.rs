@@ -294,3 +294,22 @@ fn pings_time_out_after_the_ingest_timeout() {
     assert!(matches!(err, cronitor::Error::Http(_)), "{err:?}");
     assert!(started.elapsed() < std::time::Duration::from_secs(2));
 }
+
+#[test]
+fn ping_message_is_url_encoded() {
+    let message = "disk full: 100% & more #1 a=b?\n\u{fc}n\u{ef}code + plus";
+    let server = MockServer::start();
+    let mock = server.mock(|when, then| {
+        when.method(GET)
+            .path(format!("/p/{FAKE_API_KEY}/{FAKE_KEY}"))
+            .query_param("state", "fail")
+            .query_param("message", message);
+        then.status(200);
+    });
+    let client = client_for(&server, Config::new().with_api_key(FAKE_API_KEY));
+    client
+        .monitor(FAKE_KEY)
+        .ping(PingOptions::new().state(State::Fail).message(message))
+        .unwrap();
+    mock.assert();
+}

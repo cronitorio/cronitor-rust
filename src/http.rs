@@ -3,7 +3,7 @@
 use std::thread;
 use std::time::Duration;
 
-use crate::{Client, Result};
+use crate::{Client, Error, Result};
 
 /// `User-Agent` sent with every request.
 pub const USER_AGENT: &str = concat!("cronitor-rust/", env!("CARGO_PKG_VERSION"));
@@ -45,7 +45,7 @@ impl Client {
                     if attempt >= MAX_RETRIES {
                         return Err(err.into());
                     }
-                    err.to_string()
+                    describe_transport(&err)
                 }
             };
             let delay = self.retry_backoff * 2u32.pow(attempt);
@@ -63,6 +63,22 @@ fn read(resp: ureq::Response) -> Result<Response> {
     let status = resp.status();
     let body = resp.into_string()?;
     Ok(Response { status, body })
+}
+
+/// What went wrong with a request, without its URL: ping URLs hold the API key.
+pub(crate) fn describe_transport(err: &ureq::Error) -> String {
+    match err {
+        ureq::Error::Transport(transport) => transport.kind().to_string(),
+        ureq::Error::Status(code, _) => format!("HTTP {code}"),
+    }
+}
+
+/// A description of `err` that is safe to log.
+pub(crate) fn describe(err: &Error) -> String {
+    match err {
+        Error::Http(err) => describe_transport(err),
+        other => other.to_string(),
+    }
 }
 
 /// `Authorization` header value for HTTP Basic auth with the API key as the
