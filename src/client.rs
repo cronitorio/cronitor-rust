@@ -5,6 +5,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::http::{basic_auth, DEFAULT_RETRY_BACKOFF};
+use crate::ingest::Transport;
 use crate::{Config, Monitor};
 
 /// Default base URL for telemetry pings; the API key and monitor key are appended.
@@ -16,8 +17,8 @@ pub const DEFAULT_MONITOR_API_URL: &str = "https://cronitor.io/api/monitors";
 
 /// Entry point to the SDK: holds the [`Config`] and the API base URLs.
 ///
-/// A `Client` is cheap to clone; clones share the same HTTP connection pool
-/// queue of monitor attributes and config path.
+/// A `Client` is cheap to clone; clones share the same HTTP connection pool,
+/// queue of monitor attributes, config path and queue of captured events.
 #[derive(Debug, Clone)]
 pub struct Client {
     pub(crate) config: Config,
@@ -25,6 +26,7 @@ pub struct Client {
     pub(crate) monitor_api_url: String,
     pub(crate) retry_backoff: Duration,
     pub(crate) agent: ureq::Agent,
+    pub(crate) transport: Arc<Transport>,
     pub(crate) pending_attributes: Arc<Mutex<Vec<Value>>>,
     pub(crate) config_path: Arc<Mutex<Option<PathBuf>>>,
 }
@@ -41,6 +43,7 @@ impl Client {
     pub fn new(config: Config) -> Self {
         let config_path = config.config_path().map(PathBuf::from);
         let ping_base_url = format!("{}/p", config.ingest_url());
+        let transport = Arc::new(Transport::new(&config));
         Self {
             config,
             ping_base_url,
@@ -49,6 +52,7 @@ impl Client {
             agent: ureq::AgentBuilder::new()
                 .tls_connector(crate::tls::connector())
                 .build(),
+            transport,
             pending_attributes: Arc::new(Mutex::new(Vec::new())),
             config_path: Arc::new(Mutex::new(config_path)),
         }

@@ -30,6 +30,7 @@ serde_yaml = "0.9"
 thiserror = "1"
 log = "0.4"
 hostname = "0.4"
+flate2 = "1"
 
 [dev-dependencies]
 httpmock = "0.7"

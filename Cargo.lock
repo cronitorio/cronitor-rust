@@ -433,6 +433,7 @@ name = "cronitor-sdk"
 version = "2.0.1"
 dependencies = [
  "env_logger",
+ "flate2",
  "hostname",
  "httpmock",
  "log",
