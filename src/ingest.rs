@@ -134,7 +134,7 @@ pub(crate) fn event_bytes(mut event: Value) -> Option<Vec<u8>> {
     if payload.len() <= MAX_EVENT_BYTES {
         return Some(payload);
     }
-    let trims: [(&str, fn(&mut Value) -> bool); 3] = [
+    let trims: [(&str, Trim); 3] = [
         ("source context dropped", drop_source_context),
         ("extra dropped", drop_extra),
         ("frames cut to the last 20 per exception", keep_last_frames),
@@ -164,6 +164,9 @@ pub(crate) fn event_bytes(mut event: Value) -> Option<Vec<u8>> {
     }
     Some(payload)
 }
+
+/// Removes part of an event; false when there was nothing to remove.
+type Trim = fn(&mut Value) -> bool;
 
 /// Call `edit` on the frame list of every exception value in `event`.
 fn each_frame_list(event: &mut Value, mut edit: impl FnMut(&mut Vec<Value>)) {
