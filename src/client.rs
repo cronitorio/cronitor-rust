@@ -75,6 +75,8 @@ impl Client {
     }
 
     /// Override the Monitor API base URL (default `https://cronitor.io/api/monitors`).
+    /// Error App and error group calls go to the sibling paths `error-apps`
+    /// and `errors` of this URL.
     pub fn with_monitor_api_url(mut self, url: impl Into<String>) -> Self {
         self.monitor_api_url = trim_slash(url.into());
         self

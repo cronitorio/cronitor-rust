@@ -26,6 +26,7 @@ mod client;
 mod config;
 mod data;
 mod error;
+mod error_api;
 mod http;
 mod ingest;
 mod job;
@@ -41,6 +42,9 @@ pub use client::{Client, DEFAULT_MONITOR_API_URL, DEFAULT_PING_BASE_URL};
 pub use config::{Config, DEFAULT_INGEST_TIMEOUT, DEFAULT_INGEST_URL, DEFAULT_TIMEOUT};
 pub use data::MonitorData;
 pub use error::{Error, Result};
+pub use error_api::{
+    ErrorApp, ErrorAppListOptions, ErrorEventsOptions, ErrorGroup, ErrorGroupListOptions,
+};
 pub use http::USER_AGENT;
 pub use job::JobOptions;
 pub use monitor::{Monitor, PingOptions, State};

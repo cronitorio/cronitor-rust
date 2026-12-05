@@ -26,6 +26,17 @@ impl Client {
     /// exponential backoff. Any final response, including 4xx/5xx, is returned
     /// as `Ok` so callers can map status codes to SDK errors.
     pub(crate) fn send(&self, request: ureq::Request, body: Option<&str>) -> Result<Response> {
+        self.send_with_retries(request, body, MAX_RETRIES)
+    }
+
+    /// [`Client::send`] with at most `retries` retries. Requests that are not
+    /// safe to repeat, such as creating a resource, pass 0.
+    pub(crate) fn send_with_retries(
+        &self,
+        request: ureq::Request,
+        body: Option<&str>,
+        retries: u32,
+    ) -> Result<Response> {
         let request = request.set("User-Agent", USER_AGENT);
         let mut attempt = 0;
         loop {
@@ -36,13 +47,13 @@ impl Client {
             let retryable = match result {
                 Ok(resp) => return read(resp),
                 Err(ureq::Error::Status(code, resp)) => {
-                    if code < 500 || attempt >= MAX_RETRIES {
+                    if code < 500 || attempt >= retries {
                         return read(resp);
                     }
                     format!("HTTP {code}")
                 }
                 Err(err @ ureq::Error::Transport(_)) => {
-                    if attempt >= MAX_RETRIES {
+                    if attempt >= retries {
                         return Err(err.into());
                     }
                     describe_transport(&err)
@@ -50,7 +61,7 @@ impl Client {
             };
             let delay = self.retry_backoff * 2u32.pow(attempt);
             log::debug!(
-                "cronitor request failed ({retryable}); retry {} of {MAX_RETRIES} in {delay:?}",
+                "cronitor request failed ({retryable}); retry {} of {retries} in {delay:?}",
                 attempt + 1
             );
             thread::sleep(delay);

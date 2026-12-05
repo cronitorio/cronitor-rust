@@ -6,19 +6,29 @@ pub enum Error {
     #[error("monitor not found: {0}")]
     MonitorNotFound(String),
 
+    /// The requested Error App does not exist (HTTP 404).
+    #[error("error app not found: {0}")]
+    ErrorAppNotFound(String),
+
+    /// The requested error group or error event does not exist (HTTP 404).
+    #[error("error group not found: {0}")]
+    ErrorGroupNotFound(String),
+
     /// A local configuration problem, e.g. no config path set or an invalid file.
     #[error("config validation error: {0}")]
     ConfigValidation(String),
 
-    /// The Monitor API rejected the submitted monitors (HTTP 400).
+    /// The API rejected the submitted data (HTTP 400; 422 from the error
+    /// tracking API).
     #[error("API validation error: {0}")]
     ApiValidation(String),
 
-    /// No API key is configured for an operation that requires one.
+    /// No API key is configured for an operation that requires one, or the
+    /// error tracking API rejected it (HTTP 401 or 403).
     #[error("authentication error: {0}")]
     Authentication(String),
 
-    /// The Monitor API returned an unexpected response.
+    /// The API returned an unexpected response.
     #[error("API error: {0}")]
     Api(String),
 
