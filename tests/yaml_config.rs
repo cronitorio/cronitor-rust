@@ -1,3 +1,5 @@
+mod common;
+
 use std::path::{Path, PathBuf};
 
 use cronitor::{Client, Config, Error};
@@ -163,4 +165,29 @@ fn set_config_path_overrides_the_configured_path() {
     assert_eq!(client.config_path(), Some(PathBuf::from("/a.yaml")));
     client.set_config_path("/b.yaml");
     assert_eq!(client.config_path(), Some(PathBuf::from("/b.yaml")));
+}
+
+#[test]
+fn error_monitors_under_errors_are_sent_and_counted() {
+    let _logs = common::record_logs();
+    let server = MockServer::start();
+    let mock = server.mock(|when, then| {
+        when.method(PUT).path("/api/monitors.yaml").matches(|req| {
+            body_without_rollback(req)["errors"]["billing-errors"]["error"]["level"][1] == "fatal"
+        });
+        then.status(200)
+            .body(std::fs::read_to_string(fixture()).unwrap());
+    });
+    let client = client_for(&server, Config::new().with_config_path(fixture()));
+    let summary = client.validate_config().unwrap();
+    mock.assert();
+    assert_eq!(summary.total(), 5);
+    let validated: Vec<String> = common::logged()
+        .into_iter()
+        .filter(|line| line.ends_with("validated."))
+        .collect();
+    assert_eq!(
+        validated,
+        ["INFO 5 monitors (3 jobs, 1 checks, 1 heartbeats) and 1 error monitor validated."]
+    );
 }

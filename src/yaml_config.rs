@@ -9,7 +9,8 @@ use crate::{Client, Error, PutOptions, Result};
 pub const DEFAULT_CONFIG_PATH: &str = "./cronitor.yaml";
 
 /// Counts of monitors returned by [`Client::validate_config`] and
-/// [`Client::apply_config`].
+/// [`Client::apply_config`]. Error monitors (the `errors` key) are synced
+/// too and counted in the log line, not here.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ConfigSummary {
     /// Number of monitors under the `jobs` key.
@@ -27,15 +28,10 @@ impl ConfigSummary {
     }
 
     fn from_yaml(doc: &serde_yaml::Value) -> Self {
-        let count = |key: &str| {
-            doc.get(key)
-                .and_then(|v| v.as_mapping())
-                .map_or(0, |m| m.len())
-        };
         Self {
-            jobs: count("jobs"),
-            checks: count("checks"),
-            heartbeats: count("heartbeats"),
+            jobs: count_monitors(doc, "jobs"),
+            checks: count_monitors(doc, "checks"),
+            heartbeats: count_monitors(doc, "heartbeats"),
         }
     }
 }
@@ -110,13 +106,24 @@ impl Client {
         let doc = read_yaml(&path)?;
         let result = self.put_yaml(&doc, PutOptions::new().rollback(rollback))?;
         let summary = ConfigSummary::from_yaml(&result);
+        let errors = match count_monitors(&result, "errors") {
+            0 => String::new(),
+            1 => " and 1 error monitor".to_string(),
+            n => format!(" and {n} error monitors"),
+        };
         log::info!(
-            "{} {}",
-            summary,
+            "{summary}{errors} {}",
             if rollback { "validated." } else { "synced." }
         );
         Ok(summary)
     }
+}
+
+/// Number of monitors under the top-level `key` of a config document.
+fn count_monitors(doc: &serde_yaml::Value, key: &str) -> usize {
+    doc.get(key)
+        .and_then(|v| v.as_mapping())
+        .map_or(0, |m| m.len())
 }
 
 fn read_yaml(path: &Path) -> Result<serde_yaml::Value> {
@@ -129,7 +136,7 @@ fn read_yaml(path: &Path) -> Result<serde_yaml::Value> {
     let doc: serde_yaml::Value = serde_yaml::from_str(&text)?;
     if !doc.is_mapping() {
         return Err(Error::ConfigValidation(format!(
-            "Config file {} must be a mapping with jobs/checks/heartbeats keys",
+            "Config file {} must be a mapping with jobs/checks/heartbeats/errors keys",
             path.display()
         )));
     }
