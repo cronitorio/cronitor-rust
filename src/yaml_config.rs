@@ -9,8 +9,7 @@ use crate::{Client, Error, PutOptions, Result};
 pub const DEFAULT_CONFIG_PATH: &str = "./cronitor.yaml";
 
 /// Counts of monitors returned by [`Client::validate_config`] and
-/// [`Client::apply_config`]. Error monitors (the `errors` key) are synced
-/// too and counted in the log line, not here.
+/// [`Client::apply_config`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ConfigSummary {
     /// Number of monitors under the `jobs` key.
@@ -19,12 +18,14 @@ pub struct ConfigSummary {
     pub checks: usize,
     /// Number of monitors under the `heartbeats` key.
     pub heartbeats: usize,
+    /// Number of monitors under the `errors` key.
+    pub errors: usize,
 }
 
 impl ConfigSummary {
     /// Total number of monitors.
     pub fn total(&self) -> usize {
-        self.jobs + self.checks + self.heartbeats
+        self.jobs + self.checks + self.heartbeats + self.errors
     }
 
     fn from_yaml(doc: &serde_yaml::Value) -> Self {
@@ -32,6 +33,7 @@ impl ConfigSummary {
             jobs: count_monitors(doc, "jobs"),
             checks: count_monitors(doc, "checks"),
             heartbeats: count_monitors(doc, "heartbeats"),
+            errors: count_monitors(doc, "errors"),
         }
     }
 }
@@ -40,12 +42,13 @@ impl fmt::Display for ConfigSummary {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{} monitor{} ({} jobs, {} checks, {} heartbeats)",
+            "{} monitor{} ({} jobs, {} checks, {} heartbeats, {} errors)",
             self.total(),
             if self.total() == 1 { "" } else { "s" },
             self.jobs,
             self.checks,
-            self.heartbeats
+            self.heartbeats,
+            self.errors
         )
     }
 }
@@ -106,13 +109,8 @@ impl Client {
         let doc = read_yaml(&path)?;
         let result = self.put_yaml(&doc, PutOptions::new().rollback(rollback))?;
         let summary = ConfigSummary::from_yaml(&result);
-        let errors = match count_monitors(&result, "errors") {
-            0 => String::new(),
-            1 => " and 1 error monitor".to_string(),
-            n => format!(" and {n} error monitors"),
-        };
         log::info!(
-            "{summary}{errors} {}",
+            "{summary} {}",
             if rollback { "validated." } else { "synced." }
         );
         Ok(summary)

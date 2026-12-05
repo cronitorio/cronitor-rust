@@ -86,7 +86,8 @@ fn validate_config_puts_yaml_with_rollback() {
     assert_eq!(summary.jobs, 3);
     assert_eq!(summary.checks, 1);
     assert_eq!(summary.heartbeats, 1);
-    assert_eq!(summary.total(), 5);
+    assert_eq!(summary.errors, 1);
+    assert_eq!(summary.total(), 6);
 }
 
 #[test]
@@ -104,8 +105,13 @@ fn apply_config_puts_yaml_without_rollback() {
     let summary = client.apply_config().unwrap();
     mock.assert();
     assert_eq!(
-        (summary.jobs, summary.checks, summary.heartbeats),
-        (1, 0, 0)
+        (
+            summary.jobs,
+            summary.checks,
+            summary.heartbeats,
+            summary.errors
+        ),
+        (1, 0, 0, 0)
     );
 }
 
@@ -184,13 +190,14 @@ fn error_monitors_under_errors_are_sent_and_counted() {
     let client = client_for(&server, Config::new().with_config_path(fixture()));
     let summary = client.validate_config().unwrap();
     mock.assert();
-    assert_eq!(summary.total(), 5);
+    assert_eq!(summary.errors, 1);
+    assert_eq!(summary.total(), 6);
     let validated: Vec<String> = common::logged()
         .into_iter()
         .filter(|line| line.ends_with("validated."))
         .collect();
     assert_eq!(
         validated,
-        ["INFO 5 monitors (3 jobs, 1 checks, 1 heartbeats) and 1 error monitor validated."]
+        ["INFO 6 monitors (3 jobs, 1 checks, 1 heartbeats, 1 errors) validated."]
     );
 }
