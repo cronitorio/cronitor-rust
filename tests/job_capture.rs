@@ -247,7 +247,7 @@ fn a_failing_job_without_an_ingest_key_sends_only_its_pings_and_logs_nothing() {
 #[test]
 fn capture_exceptions_can_be_turned_off_for_the_client_or_for_one_job() {
     let key = "10000000000000000000000000000005";
-    let (server, client) = collector(key);
+    let (_server, client) = collector(key);
     let fail = || Err::<(), String>("failed".to_string());
 
     let _ = client.job_with(
@@ -258,7 +258,7 @@ fn capture_exceptions_can_be_turned_off_for_the_client_or_for_one_job() {
     assert_eq!(common::events(key).len(), 0);
 
     let config = client.config().clone().with_capture_exceptions(false);
-    let quiet = Client::new(config).with_ping_base_url(server.url("/p"));
+    let quiet = Client::new(config);
     let _ = quiet.job("capture-off-by-config", fail);
     assert!(quiet.flush(Duration::from_secs(5)));
     assert_eq!(common::events(key).len(), 0);

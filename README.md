@@ -474,8 +474,6 @@ let client = Client::new(
 .with_monitor_api_url("http://127.0.0.1:8080/api/monitors");
 ```
 
-`Client::with_ping_base_url` is deprecated in favour of the ingest URL. When you set it, it still decides where pings go; error events go to the ingest URL.
-
 Requests are retried up to three times with exponential backoff on connection errors and `5xx` responses. Per-monitor overrides for the API key, API version and environment are available through `Monitor::with_api_key`, `Monitor::with_api_version` and `Monitor::with_env`.
 
 ### Errors

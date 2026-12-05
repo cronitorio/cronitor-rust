@@ -5,8 +5,7 @@ const FAKE_KEY: &str = "d3x0c1";
 const FAKE_API_KEY: &str = "ping-api-key";
 
 fn client_for(server: &MockServer, config: Config) -> Client {
-    Client::new(config)
-        .with_ping_base_url(server.url("/p"))
+    Client::new(config.with_ingest_url(server.base_url()))
         .with_monitor_api_url(server.url("/api/monitors"))
 }
 
@@ -212,9 +211,12 @@ fn ping_retries_5xx_responses_three_times_with_backoff() {
 #[test]
 fn ping_retries_connection_errors_then_returns_http_error() {
     // Nothing listens on this port; the connection is refused every time.
-    let client = Client::new(Config::new().with_api_key(FAKE_API_KEY))
-        .with_ping_base_url("http://127.0.0.1:9/p")
-        .with_retry_backoff(std::time::Duration::from_millis(1));
+    let client = Client::new(
+        Config::new()
+            .with_api_key(FAKE_API_KEY)
+            .with_ingest_url("http://127.0.0.1:9"),
+    )
+    .with_retry_backoff(std::time::Duration::from_millis(1));
     let err = client
         .monitor(FAKE_KEY)
         .ping(PingOptions::new())
@@ -253,25 +255,6 @@ fn pings_follow_the_ingest_url_and_keep_its_path_prefix() {
     assert_eq!(client.ping_base_url(), server.url("/proxy/p"));
     client.monitor(FAKE_KEY).ping(PingOptions::new()).unwrap();
     mock.assert();
-}
-
-#[test]
-fn ping_base_url_defaults_to_the_ingest_url_and_an_explicit_override_wins() {
-    let config = Config::new().with_ingest_url("eu.cronitor.link");
-    assert_eq!(
-        Client::new(Config::new()).ping_base_url(),
-        cronitor::DEFAULT_PING_BASE_URL
-    );
-    assert_eq!(
-        Client::new(config.clone()).ping_base_url(),
-        "https://eu.cronitor.link/p"
-    );
-    assert_eq!(
-        Client::new(config)
-            .with_ping_base_url("http://127.0.0.1:1/p/")
-            .ping_base_url(),
-        "http://127.0.0.1:1/p"
-    );
 }
 
 #[test]

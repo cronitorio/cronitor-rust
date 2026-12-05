@@ -22,7 +22,6 @@ pub const DEFAULT_MONITOR_API_URL: &str = "https://cronitor.io/api/monitors";
 #[derive(Debug, Clone)]
 pub struct Client {
     pub(crate) config: Config,
-    pub(crate) ping_base_url: String,
     pub(crate) monitor_api_url: String,
     pub(crate) retry_backoff: Duration,
     pub(crate) agent: ureq::Agent,
@@ -42,11 +41,9 @@ impl Client {
     /// Create a client from an explicit [`Config`].
     pub fn new(config: Config) -> Self {
         let config_path = config.config_path().map(PathBuf::from);
-        let ping_base_url = format!("{}/p", config.ingest_url());
         let transport = Arc::new(Transport::new(&config));
         Self {
             config,
-            ping_base_url,
             monitor_api_url: DEFAULT_MONITOR_API_URL.to_string(),
             retry_backoff: DEFAULT_RETRY_BACKOFF,
             agent: ureq::AgentBuilder::new()
@@ -61,17 +58,6 @@ impl Client {
     /// Create a client configured from the `CRONITOR_*` environment variables.
     pub fn from_env() -> Self {
         Self::new(Config::from_env())
-    }
-
-    /// Override the base URL for telemetry pings.
-    ///
-    /// Deprecated: set [`Config::with_ingest_url`] instead, which moves
-    /// telemetry pings and error events together. Without this override pings
-    /// go to `{ingest_url}/p`. When it is set it decides where pings go, and
-    /// error events still go to the ingest URL.
-    pub fn with_ping_base_url(mut self, url: impl Into<String>) -> Self {
-        self.ping_base_url = trim_slash(url.into());
-        self
     }
 
     /// Override the Monitor API base URL (default `https://cronitor.io/api/monitors`).
@@ -94,10 +80,10 @@ impl Client {
         &self.config
     }
 
-    /// The base URL used for telemetry pings: `{ingest_url}/p` unless
-    /// [`Client::with_ping_base_url`] set another one.
-    pub fn ping_base_url(&self) -> &str {
-        &self.ping_base_url
+    /// The base URL used for telemetry pings: `{ingest_url}/p`. Set the
+    /// host with [`Config::with_ingest_url`].
+    pub fn ping_base_url(&self) -> String {
+        format!("{}/p", self.config.ingest_url())
     }
 
     /// The base URL used for Monitor API calls.

@@ -216,7 +216,7 @@ impl Monitor {
             );
             return Ok(());
         };
-        let url = format!("{}/{}/{}", self.client.ping_base_url, api_key, self.key);
+        let url = format!("{}/{}/{}", self.client.ping_base_url(), api_key, self.key);
         let mut req = self
             .client
             .agent

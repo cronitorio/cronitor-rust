@@ -40,9 +40,12 @@ fn pings_for(key: &str) -> Vec<Params> {
 }
 
 fn client_for(server: &MockServer) -> Client {
-    Client::new(Config::new().with_api_key(FAKE_API_KEY))
-        .with_ping_base_url(server.url("/p"))
-        .with_monitor_api_url(server.url("/api/monitors"))
+    Client::new(
+        Config::new()
+            .with_api_key(FAKE_API_KEY)
+            .with_ingest_url(server.base_url()),
+    )
+    .with_monitor_api_url(server.url("/api/monitors"))
 }
 
 /// Record every ping's query parameters so the sequence can be asserted.
@@ -191,8 +194,7 @@ fn job_without_api_key_still_runs_the_closure() {
         when.any_request();
         then.status(200);
     });
-    let client = Client::new(Config::new())
-        .with_ping_base_url(server.url("/p"))
+    let client = Client::new(Config::new().with_ingest_url(server.base_url()))
         .with_monitor_api_url(server.url("/api/monitors"));
     let result: Result<u8, String> = client.job("job-no-key", || Ok(7));
     assert_eq!(result.unwrap(), 7);

@@ -16,9 +16,12 @@ fn fixture_doc() -> serde_yaml::Value {
 }
 
 fn client_for(server: &MockServer, config: Config) -> Client {
-    Client::new(config.with_api_key(FAKE_API_KEY))
-        .with_ping_base_url(server.url("/p"))
-        .with_monitor_api_url(server.url("/api/monitors"))
+    Client::new(
+        config
+            .with_api_key(FAKE_API_KEY)
+            .with_ingest_url(server.base_url()),
+    )
+    .with_monitor_api_url(server.url("/api/monitors"))
 }
 
 /// The fixture document as the server echoes it, with `rollback` stripped.
