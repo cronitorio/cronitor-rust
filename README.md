@@ -11,6 +11,7 @@ In this guide:
 - [Error Tracking](#error-tracking)
 - [Configuring Monitors](#configuring-monitors)
 - [Package Configuration & Env Vars](#package-configuration)
+- [Upgrading to 3.0](#upgrading-to-30)
 - [Roadmap](#roadmap)
 - [Contributing](#contributing)
 
@@ -487,6 +488,21 @@ All fallible calls return `cronitor::Result<T>` with the `cronitor::Error` enum:
 - `Authentication` - an API key is required but not configured, or the error tracking API rejected it (HTTP 401 or 403)
 - `Api` - any other unexpected API response
 - `Http`, `Io`, `Json`, `Yaml` - wrapped transport, filesystem and (de)serialisation errors
+
+## Upgrading to 3.0
+
+Version 3.0 adds error tracking and changes these existing behaviors:
+
+- **`Client::with_ping_base_url` is removed.** Telemetry pings go to `{ingest_url}/p`, and the ingest URL (`Config::with_ingest_url`, `CRONITOR_INGEST_URL`) defaults to `https://cronitor.link`. It is the host for both pings and error events. If you set a custom ping URL, set the ingest URL to its host instead: `Config::from_env().with_ingest_url("https://cronitor.example.com")` for a ping URL of `https://cronitor.example.com/p`. EU accounts use `Config::from_env().with_ingest_url("https://eu.cronitor.link")`.
+- **`Client::ping_base_url` returns a `String`.** It returns `{ingest_url}/p`. Code that kept it as a `&str` borrows the `String` instead.
+- **`ConfigSummary` has an `errors` field.** It counts the monitors under the `errors:` key of `cronitor.yaml` and is part of `total()` and of the `Display` text, so the `validate_config` and `apply_config` log line reads `6 monitors (3 jobs, 1 checks, 1 heartbeats, 1 errors) validated.` A `ConfigSummary` built with a struct literal needs `errors` or `..Default::default()`.
+- **Log lines about failed pings leave out the request URL**, which holds the API key. They name the monitor, the ping state and the reason.
+- **`Client::job` cuts its `fail` and `complete` messages to 2000 characters.** In 2.x a long error text was sent whole.
+- **A failed job waits for its error event.** With an ingest key set, a job that returns an `Err` or panics sends an error event after its `fail` ping and waits up to 2 seconds for it to be sent before it returns. Turn this off with `Config::with_capture_exceptions(false)` or `JobOptions::capture_exceptions(false)`.
+
+Pings time out after the ingest timeout (`Config::with_ingest_timeout`, `CRONITOR_INGEST_TIMEOUT`), which defaults to 5 seconds, the same as the fixed ping timeout of 2.x. `timeout` (`CRONITOR_TIMEOUT`) is unchanged and applies to calls to the Cronitor REST API.
+
+Nothing else changes until you set an ingest key (`Config::with_ingest_key`, `CRONITOR_INGEST_KEY`): without it no error events are sent.
 
 ## Roadmap
 
