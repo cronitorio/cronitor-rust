@@ -5,6 +5,40 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.0] - 2026-12-05
+
+### Added
+
+- Error tracking. Set an Error App's ingest key (`Config::with_ingest_key` or
+  `CRONITOR_INGEST_KEY`) to send errors and messages to Cronitor with
+  `Client::capture_error`, `Client::capture_message` and the same methods on `Monitor`.
+  `CaptureOptions` sets the monitor, series, level, tags, extra data and fingerprint.
+  Events are sent from a background thread with a bounded queue; `Client::flush` waits
+  for them. Without an ingest key nothing is sent.
+- `Client::job` sends one unhandled error event after the `fail` ping when the job
+  returns an `Err` or panics, bound to the same monitor and run series, and waits up to
+  2 seconds for it to be sent. Turn it off with `Config::with_capture_exceptions(false)`
+  or `JobOptions::capture_exceptions(false)`. Captures made on the job's thread are bound
+  to its monitor and run.
+- `Config::with_ingest_url` (`CRONITOR_INGEST_URL`, default `https://cronitor.link`), the
+  host for telemetry pings and error events. EU accounts set `https://eu.cronitor.link`.
+- `Config::with_ingest_timeout` (`CRONITOR_INGEST_TIMEOUT`, default 5 seconds) for each
+  ping and error event, and `Config::with_release` (`CRONITOR_RELEASE`).
+- `ErrorApp` and `ErrorGroup` REST clients: `Client::create_error_app`,
+  `Client::list_error_apps`, `Client::error_app`, `Client::list_error_groups` and
+  `Client::error_group`, with the new `Error::ErrorAppNotFound` and
+  `Error::ErrorGroupNotFound`.
+- Monitors under the `errors:` key of `cronitor.yaml` are counted in the
+  `validate_config` and `apply_config` log line.
+
+### Changed
+
+- Pings go to `{ingest_url}/p`, which by default is the same `https://cronitor.link/p`.
+- `Client::with_ping_base_url` is deprecated in favour of `Config::with_ingest_url`. When
+  set, it still decides where pings go.
+- Log lines about failed pings no longer include the request URL, which holds the API key.
+- The `fail` and `complete` messages that `Client::job` sends are cut to 2000 characters.
+
 ## [2.0.1] - 2026-12-02
 
 ### Changed
