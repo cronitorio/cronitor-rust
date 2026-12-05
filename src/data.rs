@@ -29,7 +29,7 @@ impl MonitorData {
         self.get_str("name")
     }
 
-    /// The monitor type (`job`, `check` or `heartbeat`).
+    /// The monitor type (`job`, `check`, `heartbeat` or `error`).
     pub fn monitor_type(&self) -> Option<&str> {
         self.get_str("type")
     }

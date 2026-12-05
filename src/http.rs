@@ -3,7 +3,7 @@
 use std::thread;
 use std::time::Duration;
 
-use crate::{Client, Result};
+use crate::{Client, Error, Result};
 
 /// `User-Agent` sent with every request.
 pub const USER_AGENT: &str = concat!("cronitor-rust/", env!("CARGO_PKG_VERSION"));
@@ -26,6 +26,17 @@ impl Client {
     /// exponential backoff. Any final response, including 4xx/5xx, is returned
     /// as `Ok` so callers can map status codes to SDK errors.
     pub(crate) fn send(&self, request: ureq::Request, body: Option<&str>) -> Result<Response> {
+        self.send_with_retries(request, body, MAX_RETRIES)
+    }
+
+    /// [`Client::send`] with at most `retries` retries. Requests that are not
+    /// safe to repeat, such as creating a resource, pass 0.
+    pub(crate) fn send_with_retries(
+        &self,
+        request: ureq::Request,
+        body: Option<&str>,
+        retries: u32,
+    ) -> Result<Response> {
         let request = request.set("User-Agent", USER_AGENT);
         let mut attempt = 0;
         loop {
@@ -36,21 +47,21 @@ impl Client {
             let retryable = match result {
                 Ok(resp) => return read(resp),
                 Err(ureq::Error::Status(code, resp)) => {
-                    if code < 500 || attempt >= MAX_RETRIES {
+                    if code < 500 || attempt >= retries {
                         return read(resp);
                     }
                     format!("HTTP {code}")
                 }
                 Err(err @ ureq::Error::Transport(_)) => {
-                    if attempt >= MAX_RETRIES {
+                    if attempt >= retries {
                         return Err(err.into());
                     }
-                    err.to_string()
+                    describe_transport(&err)
                 }
             };
             let delay = self.retry_backoff * 2u32.pow(attempt);
             log::debug!(
-                "cronitor request failed ({retryable}); retry {} of {MAX_RETRIES} in {delay:?}",
+                "cronitor request failed ({retryable}); retry {} of {retries} in {delay:?}",
                 attempt + 1
             );
             thread::sleep(delay);
@@ -63,6 +74,22 @@ fn read(resp: ureq::Response) -> Result<Response> {
     let status = resp.status();
     let body = resp.into_string()?;
     Ok(Response { status, body })
+}
+
+/// What went wrong with a request, without its URL: ping URLs hold the API key.
+pub(crate) fn describe_transport(err: &ureq::Error) -> String {
+    match err {
+        ureq::Error::Transport(transport) => transport.kind().to_string(),
+        ureq::Error::Status(code, _) => format!("HTTP {code}"),
+    }
+}
+
+/// A description of `err` that is safe to log.
+pub(crate) fn describe(err: &Error) -> String {
+    match err {
+        Error::Http(err) => describe_transport(err),
+        other => other.to_string(),
+    }
 }
 
 /// `Authorization` header value for HTTP Basic auth with the API key as the

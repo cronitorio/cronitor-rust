@@ -1,3 +1,5 @@
+mod common;
+
 use std::path::{Path, PathBuf};
 
 use cronitor::{Client, Config, Error};
@@ -14,9 +16,12 @@ fn fixture_doc() -> serde_yaml::Value {
 }
 
 fn client_for(server: &MockServer, config: Config) -> Client {
-    Client::new(config.with_api_key(FAKE_API_KEY))
-        .with_ping_base_url(server.url("/p"))
-        .with_monitor_api_url(server.url("/api/monitors"))
+    Client::new(
+        config
+            .with_api_key(FAKE_API_KEY)
+            .with_ingest_url(server.base_url()),
+    )
+    .with_monitor_api_url(server.url("/api/monitors"))
 }
 
 /// The fixture document as the server echoes it, with `rollback` stripped.
@@ -81,7 +86,8 @@ fn validate_config_puts_yaml_with_rollback() {
     assert_eq!(summary.jobs, 3);
     assert_eq!(summary.checks, 1);
     assert_eq!(summary.heartbeats, 1);
-    assert_eq!(summary.total(), 5);
+    assert_eq!(summary.errors, 1);
+    assert_eq!(summary.total(), 6);
 }
 
 #[test]
@@ -99,8 +105,13 @@ fn apply_config_puts_yaml_without_rollback() {
     let summary = client.apply_config().unwrap();
     mock.assert();
     assert_eq!(
-        (summary.jobs, summary.checks, summary.heartbeats),
-        (1, 0, 0)
+        (
+            summary.jobs,
+            summary.checks,
+            summary.heartbeats,
+            summary.errors
+        ),
+        (1, 0, 0, 0)
     );
 }
 
@@ -163,4 +174,30 @@ fn set_config_path_overrides_the_configured_path() {
     assert_eq!(client.config_path(), Some(PathBuf::from("/a.yaml")));
     client.set_config_path("/b.yaml");
     assert_eq!(client.config_path(), Some(PathBuf::from("/b.yaml")));
+}
+
+#[test]
+fn error_monitors_under_errors_are_sent_and_counted() {
+    let _logs = common::record_logs();
+    let server = MockServer::start();
+    let mock = server.mock(|when, then| {
+        when.method(PUT).path("/api/monitors.yaml").matches(|req| {
+            body_without_rollback(req)["errors"]["billing-errors"]["error"]["level"][1] == "fatal"
+        });
+        then.status(200)
+            .body(std::fs::read_to_string(fixture()).unwrap());
+    });
+    let client = client_for(&server, Config::new().with_config_path(fixture()));
+    let summary = client.validate_config().unwrap();
+    mock.assert();
+    assert_eq!(summary.errors, 1);
+    assert_eq!(summary.total(), 6);
+    let validated: Vec<String> = common::logged()
+        .into_iter()
+        .filter(|line| line.ends_with("validated."))
+        .collect();
+    assert_eq!(
+        validated,
+        ["INFO 6 monitors (3 jobs, 1 checks, 1 heartbeats, 1 errors) validated."]
+    );
 }

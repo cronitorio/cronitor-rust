@@ -5,8 +5,7 @@ const FAKE_KEY: &str = "d3x0c1";
 const FAKE_API_KEY: &str = "ping-api-key";
 
 fn client_for(server: &MockServer, config: Config) -> Client {
-    Client::new(config)
-        .with_ping_base_url(server.url("/p"))
+    Client::new(config.with_ingest_url(server.base_url()))
         .with_monitor_api_url(server.url("/api/monitors"))
 }
 
@@ -212,9 +211,12 @@ fn ping_retries_5xx_responses_three_times_with_backoff() {
 #[test]
 fn ping_retries_connection_errors_then_returns_http_error() {
     // Nothing listens on this port; the connection is refused every time.
-    let client = Client::new(Config::new().with_api_key(FAKE_API_KEY))
-        .with_ping_base_url("http://127.0.0.1:9/p")
-        .with_retry_backoff(std::time::Duration::from_millis(1));
+    let client = Client::new(
+        Config::new()
+            .with_api_key(FAKE_API_KEY)
+            .with_ingest_url("http://127.0.0.1:9"),
+    )
+    .with_retry_backoff(std::time::Duration::from_millis(1));
     let err = client
         .monitor(FAKE_KEY)
         .ping(PingOptions::new())
@@ -236,4 +238,61 @@ fn ping_does_not_retry_4xx_responses() {
         .ping(PingOptions::new())
         .unwrap_err();
     assert_eq!(mock.hits(), 1);
+}
+
+#[test]
+fn pings_follow_the_ingest_url_and_keep_its_path_prefix() {
+    let server = MockServer::start();
+    let mock = server.mock(|when, then| {
+        when.method(GET)
+            .path(format!("/proxy/p/{FAKE_API_KEY}/{FAKE_KEY}"));
+        then.status(200);
+    });
+    let config = Config::new()
+        .with_api_key(FAKE_API_KEY)
+        .with_ingest_url(server.url("/proxy/"));
+    let client = Client::new(config);
+    assert_eq!(client.ping_base_url(), server.url("/proxy/p"));
+    client.monitor(FAKE_KEY).ping(PingOptions::new()).unwrap();
+    mock.assert();
+}
+
+#[test]
+fn pings_time_out_after_the_ingest_timeout() {
+    let server = MockServer::start();
+    server.mock(|when, then| {
+        when.any_request();
+        then.status(200).delay(std::time::Duration::from_secs(3));
+    });
+    let config = Config::new()
+        .with_api_key(FAKE_API_KEY)
+        .with_ingest_url(server.base_url())
+        .with_ingest_timeout(std::time::Duration::from_millis(100));
+    let client = Client::new(config).with_retry_backoff(std::time::Duration::from_millis(1));
+    let started = std::time::Instant::now();
+    let err = client
+        .monitor(FAKE_KEY)
+        .ping(PingOptions::new())
+        .unwrap_err();
+    assert!(matches!(err, cronitor::Error::Http(_)), "{err:?}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+}
+
+#[test]
+fn ping_message_is_url_encoded() {
+    let message = "disk full: 100% & more #1 a=b?\n\u{fc}n\u{ef}code + plus";
+    let server = MockServer::start();
+    let mock = server.mock(|when, then| {
+        when.method(GET)
+            .path(format!("/p/{FAKE_API_KEY}/{FAKE_KEY}"))
+            .query_param("state", "fail")
+            .query_param("message", message);
+        then.status(200);
+    });
+    let client = client_for(&server, Config::new().with_api_key(FAKE_API_KEY));
+    client
+        .monitor(FAKE_KEY)
+        .ping(PingOptions::new().state(State::Fail).message(message))
+        .unwrap();
+    mock.assert();
 }

@@ -5,9 +5,11 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::http::{basic_auth, DEFAULT_RETRY_BACKOFF};
+use crate::ingest::Transport;
 use crate::{Config, Monitor};
 
 /// Default base URL for telemetry pings; the API key and monitor key are appended.
+/// Pings are sent under [`Config::ingest_url`], whose default gives this value.
 pub const DEFAULT_PING_BASE_URL: &str = "https://cronitor.link/p";
 
 /// Default base URL for the Monitor API.
@@ -15,15 +17,15 @@ pub const DEFAULT_MONITOR_API_URL: &str = "https://cronitor.io/api/monitors";
 
 /// Entry point to the SDK: holds the [`Config`] and the API base URLs.
 ///
-/// A `Client` is cheap to clone; clones share the same HTTP connection pool
-/// queue of monitor attributes and config path.
+/// A `Client` is cheap to clone; clones share the same HTTP connection pool,
+/// queue of monitor attributes, config path and queue of captured events.
 #[derive(Debug, Clone)]
 pub struct Client {
     pub(crate) config: Config,
-    pub(crate) ping_base_url: String,
     pub(crate) monitor_api_url: String,
     pub(crate) retry_backoff: Duration,
     pub(crate) agent: ureq::Agent,
+    pub(crate) transport: Arc<Transport>,
     pub(crate) pending_attributes: Arc<Mutex<Vec<Value>>>,
     pub(crate) config_path: Arc<Mutex<Option<PathBuf>>>,
 }
@@ -39,14 +41,15 @@ impl Client {
     /// Create a client from an explicit [`Config`].
     pub fn new(config: Config) -> Self {
         let config_path = config.config_path().map(PathBuf::from);
+        let transport = Arc::new(Transport::new(&config));
         Self {
             config,
-            ping_base_url: DEFAULT_PING_BASE_URL.to_string(),
             monitor_api_url: DEFAULT_MONITOR_API_URL.to_string(),
             retry_backoff: DEFAULT_RETRY_BACKOFF,
             agent: ureq::AgentBuilder::new()
                 .tls_connector(crate::tls::connector())
                 .build(),
+            transport,
             pending_attributes: Arc::new(Mutex::new(Vec::new())),
             config_path: Arc::new(Mutex::new(config_path)),
         }
@@ -57,13 +60,9 @@ impl Client {
         Self::new(Config::from_env())
     }
 
-    /// Override the base URL for telemetry pings (default `https://cronitor.link/p`).
-    pub fn with_ping_base_url(mut self, url: impl Into<String>) -> Self {
-        self.ping_base_url = trim_slash(url.into());
-        self
-    }
-
     /// Override the Monitor API base URL (default `https://cronitor.io/api/monitors`).
+    /// Error App and error group calls go to the sibling paths `error-apps`
+    /// and `errors` of this URL.
     pub fn with_monitor_api_url(mut self, url: impl Into<String>) -> Self {
         self.monitor_api_url = trim_slash(url.into());
         self
@@ -81,9 +80,10 @@ impl Client {
         &self.config
     }
 
-    /// The base URL used for telemetry pings.
-    pub fn ping_base_url(&self) -> &str {
-        &self.ping_base_url
+    /// The base URL used for telemetry pings: `{ingest_url}/p`. Set the
+    /// host with [`Config::with_ingest_url`].
+    pub fn ping_base_url(&self) -> String {
+        format!("{}/p", self.config.ingest_url())
     }
 
     /// The base URL used for Monitor API calls.

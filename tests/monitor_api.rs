@@ -7,8 +7,7 @@ const FAKE_API_KEY: &str = "cb54ac4fd16142469f2d84fc1bbebd84XXXDEADXXX";
 const EXPECTED_AUTH: &str = "Basic Y2I1NGFjNGZkMTYxNDI0NjlmMmQ4NGZjMWJiZWJkODRYWFhERUFEWFhYOg==";
 
 fn client_for(server: &MockServer, config: Config) -> Client {
-    Client::new(config)
-        .with_ping_base_url(server.url("/p"))
+    Client::new(config.with_ingest_url(server.base_url()))
         .with_monitor_api_url(server.url("/api/monitors"))
 }
 

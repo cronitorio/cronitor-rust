@@ -3,8 +3,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::{Client, Error, MonitorData, Result};
 
-/// Timeout for telemetry pings.
-const PING_TIMEOUT: Duration = Duration::from_secs(5);
+/// Timeout for pause requests.
+const PAUSE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Telemetry event state.
 ///
@@ -91,6 +91,11 @@ impl PingOptions {
         self
     }
 
+    /// The state as it is sent, or `heartbeat` for a ping without one.
+    pub(crate) fn state_name(&self) -> &'static str {
+        self.state.map_or("heartbeat", State::as_str)
+    }
+
     /// The `(name, value)` query parameters for these options.
     fn params(&self, env: Option<&str>) -> Vec<(&'static str, String)> {
         let mut params = Vec::new();
@@ -157,6 +162,10 @@ impl Monitor {
         &self.key
     }
 
+    pub(crate) fn client(&self) -> &Client {
+        &self.client
+    }
+
     /// Override the API key for this monitor only.
     pub fn with_api_key(mut self, api_key: impl Into<String>) -> Self {
         self.api_key = Some(api_key.into());
@@ -207,8 +216,12 @@ impl Monitor {
             );
             return Ok(());
         };
-        let url = format!("{}/{}/{}", self.client.ping_base_url, api_key, self.key);
-        let mut req = self.client.agent.get(&url).timeout(PING_TIMEOUT);
+        let url = format!("{}/{}/{}", self.client.ping_base_url(), api_key, self.key);
+        let mut req = self
+            .client
+            .agent
+            .get(&url)
+            .timeout(self.client.config.ingest_timeout());
         for (name, value) in options.params(self.env()) {
             req = req.query(name, &value);
         }
@@ -243,7 +256,7 @@ impl Monitor {
         let url = format!("{}/pause/{}", self.client.monitor_url(&self.key), hours);
         let req = self
             .client
-            .api_request("GET", &url, api_key, self.api_version(), PING_TIMEOUT);
+            .api_request("GET", &url, api_key, self.api_version(), PAUSE_TIMEOUT);
         let resp = self.client.send(req, None)?;
         if (200..300).contains(&resp.status) {
             Ok(())

@@ -40,7 +40,7 @@ impl ListOptions {
         self
     }
 
-    /// Filter by monitor type (`job`, `check` or `heartbeat`).
+    /// Filter by monitor type (`job`, `check`, `heartbeat` or `error`).
     pub fn monitor_type(self, monitor_type: impl Into<String>) -> Self {
         self.filter("type", monitor_type)
     }
@@ -211,7 +211,8 @@ impl Client {
     }
 
     /// Create or update monitors from a YAML document with the top-level keys
-    /// `jobs`, `checks` and/or `heartbeats`, returning the parsed response.
+    /// `jobs`, `checks`, `heartbeats` and/or `errors`, returning the parsed
+    /// response.
     ///
     /// With [`PutOptions::rollback`] the document is validated only.
     pub fn put_yaml(
@@ -227,7 +228,8 @@ impl Client {
                 }
                 _ => {
                     return Err(Error::ConfigValidation(
-                        "YAML config must be a mapping with jobs/checks/heartbeats keys".into(),
+                        "YAML config must be a mapping with jobs/checks/heartbeats/errors keys"
+                            .into(),
                     ))
                 }
             }

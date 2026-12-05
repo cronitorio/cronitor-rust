@@ -8,8 +8,10 @@ In this guide:
 - [Installation](#installation)
 - [Monitoring Background Jobs](#monitoring-background-jobs)
 - [Sending Telemetry Events](#sending-telemetry-events)
+- [Error Tracking](#error-tracking)
 - [Configuring Monitors](#configuring-monitors)
 - [Package Configuration & Env Vars](#package-configuration)
+- [Upgrading to 3.0](#upgrading-to-30)
 - [Roadmap](#roadmap)
 - [Contributing](#contributing)
 
@@ -23,7 +25,7 @@ or add it to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-cronitor-sdk = "2"
+cronitor-sdk = "3"
 ```
 
 The package is published as `cronitor-sdk` but the library is named `cronitor`, so import it as `use cronitor::...`.
@@ -123,6 +125,113 @@ monitor.ping(
 
 If no API key is configured, `ping` logs an error (through the [`log`](https://docs.rs/log) facade) and returns `Ok(())` without sending anything, so a missing key never breaks your job.
 
+## Error Tracking
+
+Cronitor captures errors and messages natively, with no extra dependency. Events are sent from a background thread, so your application is never slowed down or interrupted by the network: each request times out after the ingest timeout (default 5 seconds), and no capture call ever panics or returns an error. A send that fails is logged as a warning once; later failures are not logged until a send succeeds.
+
+Set the ingest key of an Error App created in the Cronitor dashboard or with `Client::create_error_app`. The ingest URL is optional and defaults to `https://cronitor.link`. It is the host for both telemetry pings and error events, so setting it once moves both. EU accounts set it to `https://eu.cronitor.link`:
+
+```rust
+use cronitor::{Client, Config};
+
+let config = Config::from_env()
+    .with_ingest_key("<ingest_key>")                  // or CRONITOR_INGEST_KEY
+    // .with_ingest_url("https://eu.cronitor.link")   // EU accounts only, or CRONITOR_INGEST_URL
+    .with_environment("production")                    // optional, or CRONITOR_ENVIRONMENT
+    .with_release("2.4.1");                            // optional, or CRONITOR_RELEASE
+let client = Client::new(config);
+```
+
+#### Capturing errors and messages
+
+```rust
+use cronitor::{CaptureOptions, Level};
+use serde_json::json;
+
+if let Err(err) = import_orders() {
+    client.capture_error(
+        &err,
+        CaptureOptions::new()
+            .monitor("import-orders")
+            .level(Level::Error)
+            .tag("region", "us-east-1")
+            .extra("batch", 42)
+            .fingerprint(["import-orders", "timeout"]),
+    );
+}
+
+client.capture_message(
+    "Disk 90% full",
+    CaptureOptions::new()
+        .level(Level::Warning)
+        .tag("host", "worker-1")
+        .extra("mount", json!({"path": "/var"}))
+        .fingerprint(["disk-space-warning"]),
+);
+
+// bound to a monitor and its environment
+let monitor = client.monitor("import-orders");
+monitor.capture_message("Import finished with warnings", CaptureOptions::new().level(Level::Warning));
+```
+
+`capture_error` takes any `std::error::Error` (pass a boxed or `anyhow` error as `&*err`). Both methods return the event id, or `None` if nothing was queued (for example when no ingest key is configured). The level defaults to `Error` for errors and `Info` for messages. Events include the error's `source()` chain (at most 10, oldest cause first), stack frames with five lines of source context when the source file is readable, the hostname, release, and environment. Rust errors carry no stack trace, so the frames are those of the code that called `capture_error`. Local variables are never sent. `fingerprint` takes a list of strings for custom grouping (a one-element array for a single string); omit it to use Cronitor's default grouping.
+
+Stack frames need debug information: build with `debug = true` or `debug = "line-tables-only"` in your release profile to get file names and line numbers.
+
+Queued events are sent by a background thread that does not outlive the process. Call `client.flush(Duration::from_secs(2))` before the process exits, for example at the end of `main` or of a serverless handler. It returns `true` when every queued event was sent in time.
+
+#### Errors inside `Client::job`
+
+When a job returns an `Err` or panics, the `fail` ping is sent first and an unhandled error event follows, bound to the same monitor and run series. For an `Err` the event has the error's type name and `Display` text and the stack of the code that called the job; for a panic it has the panic message and the stack at the panic. The job then waits up to 2 seconds for the event to be sent, so it is not lost if the process exits right after, and returns the error or resumes the panic unchanged. Without an ingest key the job does nothing new.
+
+Auto-capture is on by default. Turn it off for the client or for one job:
+
+```rust
+use cronitor::{Client, Config, JobOptions};
+
+let client = Client::new(Config::from_env().with_capture_exceptions(false));
+client.job_with(JobOptions::new("import-orders").capture_exceptions(false), || import_orders());
+```
+
+An error is sent once: if the job already passed an error with the same `Display` text to `capture_error`, or an inner job sent it, the outer job does not send it again. Captures you make explicitly are always sent.
+
+Errors and messages captured on the job's thread while it runs are bound to its monitor and run. Threads and async tasks started inside a job do not inherit this binding, so pass `.monitor(...)` and `.series(...)` explicitly to captures made there.
+
+A panic event gets its stack from a panic hook that the SDK adds the first time a job with capture runs. The hook that was installed before it still runs for every panic. If you replace the panic hook later, panic events carry the stack of the code that called the job instead.
+
+#### Managing Error Apps and Error Groups
+
+Use the REST API key (`Config::with_api_key`):
+
+```rust
+use cronitor::{Client, Config, ErrorAppListOptions, ErrorEventsOptions, ErrorGroupListOptions};
+use serde_json::json;
+
+let client = Client::new(Config::from_env().with_api_key("apiKey123"));
+
+// Create and manage Error Apps
+let mut app = client.create_error_app("Billing API", json!({}))?;
+println!("{} {}", app.key(), app.data().unwrap()["ingest_key"]);
+
+let apps = client.list_error_apps(ErrorAppListOptions::new().page(1).page_size(50))?;
+app.update(json!({"name": "Payments API"}))?;
+app.rotate_key()?; // app.data() holds the new ingest key; the old key stops working immediately
+app.delete()?;
+
+// Query and triage Error Groups
+let groups = client.list_error_groups(
+    ErrorGroupListOptions::new().app("app_0123456789abcdef").status("open").env("production"),
+)?;
+let mut group = client.error_group("err_0123456789abcdef");
+println!("{}", group.fetch()?["title"]);
+group.update("resolved", Some("production"))?;
+
+let events = group.events(ErrorEventsOptions::new().env("production").limit(25))?;
+let event = group.event(events["data"][0]["event_id"].as_str().unwrap())?;
+```
+
+`list_error_apps` and `list_error_groups` return one page (default 50 rows). Call `.auto_paginate(true)` on the options to fetch every page. The API returns at most 200 rows in a page, so a larger page size is sent as 200.
+
 ## Configuring Monitors
 
 ### YAML Configuration File
@@ -155,7 +264,7 @@ let client = Client::new(Config::from_env().with_timeout(Duration::from_secs(30)
 client.apply_config()?;
 ```
 
-The `cronitor.yaml` file includes three top level keys `jobs`, `checks`, `heartbeats`. You can configure monitors under each key by defining [monitors](https://cronitor.io/docs/monitor-api#attributes).
+The `cronitor.yaml` file includes four top level keys `jobs`, `checks`, `heartbeats` and `errors`. You can configure monitors under each key by defining [monitors](https://cronitor.io/docs/monitor-api#attributes).
 
 ```yaml
 jobs:
@@ -196,6 +305,18 @@ heartbeats:
         notify:
             alerts: ['deploys-slack']
             events: true # send alert when the event occurs
+
+errors:
+    billing-errors:
+        error: # which error events this monitor watches
+            apps:
+                - app_0123456789abcdef
+            level: [error, fatal]
+        assertions: # when it alerts
+            - error.new = 0
+            - error.group_count < 25 over 5 minutes
+        notify:
+            - devops-alert-pagerduty
 
 ```
 #### Async Uploads
@@ -331,17 +452,27 @@ let client = Client::new(config);
 | `environment`  | `CRONITOR_ENVIRONMENT` | none                        |
 | `timeout`      | `CRONITOR_TIMEOUT`     | 10 seconds (Monitor API)    |
 | `config_path`  | `CRONITOR_CONFIG`      | `./cronitor.yaml`           |
+| `ingest_key`   | `CRONITOR_INGEST_KEY`  | none (error capture is off) |
+| `ingest_url`   | `CRONITOR_INGEST_URL`  | `https://cronitor.link`     |
+| `ingest_timeout` | `CRONITOR_INGEST_TIMEOUT` | 5 seconds (each ping and error event) |
+| `release`      | `CRONITOR_RELEASE`     | none                        |
+| `capture_exceptions` | none             | `true`                      |
+
+The ingest key is the bare key of an Error App, not a URL or a DSN. The ingest URL is the host for telemetry pings (sent to `{ingest_url}/p`) and error events (sent to `{ingest_url}/e`). A value without a scheme gets `https://`, and a path prefix is kept. An ingest timeout that is not a positive number of seconds gives the default.
 
 `Client::from_env()` (or `Client::default()`) reads all of them; `Config::new()` starts empty and ignores the environment. Every setting can be read back with the getters on `Config` (`client.config().api_key()` etc.).
 
-The API base URLs can be overridden, for example to point unit tests at a local HTTP server:
+The Monitor API base URL can be overridden, for example to point unit tests at a local HTTP server. Error App and error group calls go to the sibling paths `error-apps` and `errors`:
 
 ```rust
 use cronitor::{Client, Config};
 
-let client = Client::new(Config::new().with_api_key("test"))
-    .with_ping_base_url("http://127.0.0.1:8080/p")
-    .with_monitor_api_url("http://127.0.0.1:8080/api/monitors");
+let client = Client::new(
+    Config::new()
+        .with_api_key("test")
+        .with_ingest_url("http://127.0.0.1:8080"),
+)
+.with_monitor_api_url("http://127.0.0.1:8080/api/monitors");
 ```
 
 Requests are retried up to three times with exponential backoff on connection errors and `5xx` responses. Per-monitor overrides for the API key, API version and environment are available through `Monitor::with_api_key`, `Monitor::with_api_version` and `Monitor::with_env`.
@@ -351,11 +482,27 @@ Requests are retried up to three times with exponential backoff on connection er
 All fallible calls return `cronitor::Result<T>` with the `cronitor::Error` enum:
 
 - `MonitorNotFound` - the monitor does not exist (HTTP 404)
+- `ErrorAppNotFound`, `ErrorGroupNotFound` - the Error App, error group or error event does not exist (HTTP 404)
 - `ConfigValidation` - no config path set, or the config file cannot be read
-- `ApiValidation` - the Monitor API rejected the monitors (HTTP 400)
-- `Authentication` - an API key is required but not configured
+- `ApiValidation` - the API rejected the request (HTTP 400, or 422 from the error tracking API)
+- `Authentication` - an API key is required but not configured, or the error tracking API rejected it (HTTP 401 or 403)
 - `Api` - any other unexpected API response
 - `Http`, `Io`, `Json`, `Yaml` - wrapped transport, filesystem and (de)serialisation errors
+
+## Upgrading to 3.0
+
+Version 3.0 adds error tracking and changes these existing behaviors:
+
+- **`Client::with_ping_base_url` is removed.** Telemetry pings go to `{ingest_url}/p`, and the ingest URL (`Config::with_ingest_url`, `CRONITOR_INGEST_URL`) defaults to `https://cronitor.link`. It is the host for both pings and error events. If you set a custom ping URL, set the ingest URL to its host instead: `Config::from_env().with_ingest_url("https://cronitor.example.com")` for a ping URL of `https://cronitor.example.com/p`. EU accounts use `Config::from_env().with_ingest_url("https://eu.cronitor.link")`.
+- **`Client::ping_base_url` returns a `String`.** It returns `{ingest_url}/p`. Code that kept it as a `&str` borrows the `String` instead.
+- **`ConfigSummary` has an `errors` field.** It counts the monitors under the `errors:` key of `cronitor.yaml` and is part of `total()` and of the `Display` text, so the `validate_config` and `apply_config` log line reads `6 monitors (3 jobs, 1 checks, 1 heartbeats, 1 errors) validated.` A `ConfigSummary` built with a struct literal needs `errors` or `..Default::default()`.
+- **Log lines about failed pings leave out the request URL**, which holds the API key. They name the monitor, the ping state and the reason.
+- **`Client::job` cuts its `fail` and `complete` messages to 2000 characters.** In 2.x a long error text was sent whole.
+- **A failed job waits for its error event.** With an ingest key set, a job that returns an `Err` or panics sends an error event after its `fail` ping and waits up to 2 seconds for it to be sent before it returns. Turn this off with `Config::with_capture_exceptions(false)` or `JobOptions::capture_exceptions(false)`.
+
+Pings time out after the ingest timeout (`Config::with_ingest_timeout`, `CRONITOR_INGEST_TIMEOUT`), which defaults to 5 seconds, the same as the fixed ping timeout of 2.x. `timeout` (`CRONITOR_TIMEOUT`) is unchanged and applies to calls to the Cronitor REST API.
+
+Nothing else changes until you set an ingest key (`Config::with_ingest_key`, `CRONITOR_INGEST_KEY`): without it no error events are sent.
 
 ## Roadmap
 

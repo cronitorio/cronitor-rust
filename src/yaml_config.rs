@@ -18,24 +18,22 @@ pub struct ConfigSummary {
     pub checks: usize,
     /// Number of monitors under the `heartbeats` key.
     pub heartbeats: usize,
+    /// Number of monitors under the `errors` key.
+    pub errors: usize,
 }
 
 impl ConfigSummary {
     /// Total number of monitors.
     pub fn total(&self) -> usize {
-        self.jobs + self.checks + self.heartbeats
+        self.jobs + self.checks + self.heartbeats + self.errors
     }
 
     fn from_yaml(doc: &serde_yaml::Value) -> Self {
-        let count = |key: &str| {
-            doc.get(key)
-                .and_then(|v| v.as_mapping())
-                .map_or(0, |m| m.len())
-        };
         Self {
-            jobs: count("jobs"),
-            checks: count("checks"),
-            heartbeats: count("heartbeats"),
+            jobs: count_monitors(doc, "jobs"),
+            checks: count_monitors(doc, "checks"),
+            heartbeats: count_monitors(doc, "heartbeats"),
+            errors: count_monitors(doc, "errors"),
         }
     }
 }
@@ -44,12 +42,13 @@ impl fmt::Display for ConfigSummary {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{} monitor{} ({} jobs, {} checks, {} heartbeats)",
+            "{} monitor{} ({} jobs, {} checks, {} heartbeats, {} errors)",
             self.total(),
             if self.total() == 1 { "" } else { "s" },
             self.jobs,
             self.checks,
-            self.heartbeats
+            self.heartbeats,
+            self.errors
         )
     }
 }
@@ -111,12 +110,18 @@ impl Client {
         let result = self.put_yaml(&doc, PutOptions::new().rollback(rollback))?;
         let summary = ConfigSummary::from_yaml(&result);
         log::info!(
-            "{} {}",
-            summary,
+            "{summary} {}",
             if rollback { "validated." } else { "synced." }
         );
         Ok(summary)
     }
+}
+
+/// Number of monitors under the top-level `key` of a config document.
+fn count_monitors(doc: &serde_yaml::Value, key: &str) -> usize {
+    doc.get(key)
+        .and_then(|v| v.as_mapping())
+        .map_or(0, |m| m.len())
 }
 
 fn read_yaml(path: &Path) -> Result<serde_yaml::Value> {
@@ -129,7 +134,7 @@ fn read_yaml(path: &Path) -> Result<serde_yaml::Value> {
     let doc: serde_yaml::Value = serde_yaml::from_str(&text)?;
     if !doc.is_mapping() {
         return Err(Error::ConfigValidation(format!(
-            "Config file {} must be a mapping with jobs/checks/heartbeats keys",
+            "Config file {} must be a mapping with jobs/checks/heartbeats/errors keys",
             path.display()
         )));
     }

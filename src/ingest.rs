@@ -1,0 +1,701 @@
+//! Envelope encoding and background transport for error and message events.
+//!
+//! Events use the Sentry envelope format and are posted to `/e` under
+//! [`crate::Config::ingest_url`], authenticated with the ingest key. One
+//! worker thread per client sends them from a bounded queue, so callers never
+//! wait for the network and never see a transport error.
+
+use std::io::Write;
+use std::panic::{self, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+use std::sync::{Arc, OnceLock};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use flate2::write::GzEncoder;
+use flate2::Compression;
+use serde_json::{json, Map, Value};
+
+use crate::http::describe_transport;
+use crate::Config;
+
+pub(crate) const SDK_NAME: &str = "cronitor-rust";
+pub(crate) const SDK_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The server drops event items over 1 MB; larger events are trimmed to this.
+pub(crate) const MAX_EVENT_BYTES: usize = 900 * 1024;
+const TRIMMED_FRAMES: usize = 20;
+const MAX_RETRY_AFTER: f64 = 60.0;
+const MAX_QUEUE_SIZE: usize = 1000;
+
+/// Where and how one client sends its envelopes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Credentials {
+    pub ingest_key: String,
+    pub url: String,
+    pub dsn: String,
+}
+
+impl Credentials {
+    /// Credentials for an ingest key and a normalized ingest URL, or `None`
+    /// when either cannot be used. An ingest key is a bare token: a value
+    /// with `/` or `@` is a URL or a DSN.
+    pub(crate) fn new(ingest_key: &str, ingest_url: &str) -> Option<Self> {
+        let key = ingest_key.trim();
+        if key.is_empty() || key.contains('/') || key.contains('@') {
+            return None;
+        }
+        let (scheme, rest) = ingest_url.trim().split_once("://")?;
+        if scheme != "http" && scheme != "https" {
+            return None;
+        }
+        let rest = rest.split(['?', '#']).next().unwrap_or_default();
+        let (authority, path) = match rest.find('/') {
+            Some(slash) => rest.split_at(slash),
+            None => (rest, ""),
+        };
+        let host = authority.rsplit('@').next().unwrap_or_default();
+        if !valid_host(host) {
+            return None;
+        }
+        let path = path.trim_matches('/');
+        let prefix = if path.is_empty() {
+            String::new()
+        } else {
+            format!("/{path}")
+        };
+        Some(Self {
+            ingest_key: key.to_string(),
+            url: format!("{scheme}://{host}{prefix}/e"),
+            dsn: format!("{scheme}://{key}@{host}{prefix}/1"),
+        })
+    }
+}
+
+/// True for `name`, `name:port` and `[v6]:port` with a numeric port.
+fn valid_host(host: &str) -> bool {
+    let (name, port) = match host.strip_prefix('[') {
+        Some(v6) => match v6.split_once(']') {
+            Some((name, after)) => (name, after.strip_prefix(':')),
+            None => return false,
+        },
+        None => match host.split_once(':') {
+            Some((name, port)) => (name, Some(port)),
+            None => (host, None),
+        },
+    };
+    !name.is_empty()
+        && !name.contains(char::is_whitespace)
+        && port.map_or(true, |p| p.parse::<u16>().is_ok())
+}
+
+pub(crate) fn sdk_info() -> Value {
+    json!({"name": SDK_NAME, "version": SDK_VERSION})
+}
+
+pub(crate) fn auth_header(ingest_key: &str) -> String {
+    format!(
+        "Sentry sentry_key={ingest_key}, sentry_version=7, sentry_client={SDK_NAME}/{SDK_VERSION}"
+    )
+}
+
+/// RFC 3339 in UTC with microseconds and a `Z` suffix.
+pub(crate) fn format_timestamp(time: SystemTime) -> String {
+    let since_epoch = time.duration_since(UNIX_EPOCH).unwrap_or_default();
+    let secs = since_epoch.as_secs();
+    let (days, rem) = (secs / 86_400, secs % 86_400);
+    // Civil date from a day count, after Howard Hinnant's `civil_from_days`.
+    let z = days as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:06}Z",
+        rem / 3_600,
+        rem % 3_600 / 60,
+        rem % 60,
+        since_epoch.subsec_micros()
+    )
+}
+
+/// The event as JSON, trimmed to at most [`MAX_EVENT_BYTES`] when possible.
+///
+/// An oversized event loses, until it fits: every frame's source context,
+/// then `extra`, then all but the last 20 frames of each exception.
+/// `extra._trimmed` says what was dropped.
+pub(crate) fn event_bytes(mut event: Value) -> Option<Vec<u8>> {
+    let mut payload = serde_json::to_vec(&event).ok()?;
+    if payload.len() <= MAX_EVENT_BYTES {
+        return Some(payload);
+    }
+    let trims: [(&str, Trim); 3] = [
+        ("source context dropped", drop_source_context),
+        ("extra dropped", drop_extra),
+        ("frames cut to the last 20 per exception", keep_last_frames),
+    ];
+    let mut dropped: Vec<&str> = Vec::new();
+    for (note, trim) in trims {
+        if !trim(&mut event) {
+            continue;
+        }
+        dropped.push(note);
+        let note = format!(
+            "{}: event over {} KB",
+            dropped.join("; "),
+            MAX_EVENT_BYTES / 1024
+        );
+        if let Some(event) = event.as_object_mut() {
+            let extra = event.entry("extra").or_insert_with(|| json!({}));
+            if !extra.is_object() {
+                *extra = json!({});
+            }
+            extra["_trimmed"] = Value::String(note);
+        }
+        payload = serde_json::to_vec(&event).ok()?;
+        if payload.len() <= MAX_EVENT_BYTES {
+            break;
+        }
+    }
+    Some(payload)
+}
+
+/// Removes part of an event; false when there was nothing to remove.
+type Trim = fn(&mut Value) -> bool;
+
+/// Call `edit` on the frame list of every exception value in `event`.
+fn each_frame_list(event: &mut Value, mut edit: impl FnMut(&mut Vec<Value>)) {
+    let values = event
+        .get_mut("exception")
+        .and_then(|e| e.get_mut("values"))
+        .and_then(Value::as_array_mut);
+    for value in values.into_iter().flatten() {
+        let frames = value
+            .get_mut("stacktrace")
+            .and_then(|s| s.get_mut("frames"))
+            .and_then(Value::as_array_mut);
+        if let Some(frames) = frames {
+            edit(frames);
+        }
+    }
+}
+
+fn drop_source_context(event: &mut Value) -> bool {
+    let mut dropped = false;
+    each_frame_list(event, |frames| {
+        for frame in frames.iter_mut().filter_map(Value::as_object_mut) {
+            for key in ["pre_context", "post_context"] {
+                dropped |= frame.remove(key).is_some();
+            }
+        }
+    });
+    dropped
+}
+
+fn drop_extra(event: &mut Value) -> bool {
+    match event.get_mut("extra").and_then(Value::as_object_mut) {
+        Some(extra) if extra.keys().any(|key| key != "_trimmed") => {
+            *extra = Map::new();
+            true
+        }
+        _ => false,
+    }
+}
+
+fn keep_last_frames(event: &mut Value) -> bool {
+    let mut cut = false;
+    each_frame_list(event, |frames| {
+        if frames.len() > TRIMMED_FRAMES {
+            frames.drain(..frames.len() - TRIMMED_FRAMES);
+            cut = true;
+        }
+    });
+    cut
+}
+
+/// Envelope bytes for one event payload: a header line, the item header line
+/// with the payload's byte length, the payload and a newline.
+pub(crate) fn event_envelope(
+    payload: &[u8],
+    event_id: &str,
+    dsn: &str,
+    sent_at: SystemTime,
+) -> Vec<u8> {
+    let header = json!({
+        "event_id": event_id,
+        "sent_at": format_timestamp(sent_at),
+        "sdk": sdk_info(),
+        "dsn": dsn,
+    });
+    let item = json!({
+        "type": "event",
+        "content_type": "application/json",
+        "length": payload.len(),
+    });
+    let mut out = Vec::with_capacity(payload.len() + 512);
+    out.extend_from_slice(header.to_string().as_bytes());
+    out.push(b'\n');
+    out.extend_from_slice(item.to_string().as_bytes());
+    out.push(b'\n');
+    out.extend_from_slice(payload);
+    out.push(b'\n');
+    out
+}
+
+/// How long to stop sending after a 429, at most 60 seconds.
+///
+/// `X-Sentry-Rate-Limits` wins over `Retry-After`; the first field of its
+/// first entry is the delay in seconds. With neither, the maximum.
+pub(crate) fn retry_after(rate_limits: Option<&str>, retry_after: Option<&str>) -> Duration {
+    let seconds = |text: &str| text.trim().parse::<f64>().ok().filter(|s| s.is_finite());
+    let delay = rate_limits
+        .and_then(|limits| limits.split(',').next())
+        .and_then(|entry| entry.split(':').next())
+        .and_then(seconds)
+        .or_else(|| retry_after.and_then(seconds))
+        .unwrap_or(MAX_RETRY_AFTER);
+    Duration::from_secs_f64(delay.clamp(0.0, MAX_RETRY_AFTER))
+}
+
+enum Item {
+    Event { event_id: String, payload: Vec<u8> },
+    Flush(mpsc::Sender<()>),
+}
+
+/// The caller's side of one client's event queue.
+///
+/// The worker thread starts with the first queued event and ends when the
+/// last clone of the client is dropped and the queue is empty.
+#[derive(Debug)]
+pub(crate) struct Transport {
+    configured: bool,
+    credentials: Option<Credentials>,
+    timeout: Duration,
+    queue: OnceLock<Option<SyncSender<Item>>>,
+    dropped: Arc<AtomicU64>,
+    reported_missing_key: AtomicBool,
+    reported_invalid_key: AtomicBool,
+}
+
+impl Transport {
+    pub(crate) fn new(config: &Config) -> Self {
+        let ingest_key = config.ingest_key().unwrap_or_default();
+        Self {
+            configured: !ingest_key.trim().is_empty(),
+            credentials: Credentials::new(ingest_key, config.ingest_url()),
+            timeout: config.ingest_timeout(),
+            queue: OnceLock::new(),
+            dropped: Arc::new(AtomicU64::new(0)),
+            reported_missing_key: AtomicBool::new(false),
+            reported_invalid_key: AtomicBool::new(false),
+        }
+    }
+
+    /// True when an ingest key is set, valid or not.
+    pub(crate) fn configured(&self) -> bool {
+        self.configured
+    }
+
+    /// True when events can be sent. Says once why not.
+    pub(crate) fn ready(&self) -> bool {
+        if self.credentials.is_some() {
+            return true;
+        }
+        if !self.configured {
+            if !self.reported_missing_key.swap(true, Ordering::Relaxed) {
+                log::error!(
+                    "No ingest key detected. Set CRONITOR_INGEST_KEY or Config::with_ingest_key to capture errors and messages."
+                );
+            }
+        } else if !self.reported_invalid_key.swap(true, Ordering::Relaxed) {
+            log::error!(
+                "Invalid ingest key or ingest URL. The ingest key (CRONITOR_INGEST_KEY) is the bare key of an Error App, not a URL or a DSN."
+            );
+        }
+        false
+    }
+
+    /// Queue one event. Returns false when it was not queued.
+    pub(crate) fn submit_event(&self, event_id: &str, event: Value) -> bool {
+        if !self.ready() {
+            return false;
+        }
+        let Some(payload) = event_bytes(event) else {
+            return false;
+        };
+        let Some(queue) = self.queue() else {
+            return false;
+        };
+        let item = Item::Event {
+            event_id: event_id.to_string(),
+            payload,
+        };
+        match queue.try_send(item) {
+            Ok(()) => true,
+            Err(TrySendError::Full(_)) => {
+                let dropped = self.dropped.fetch_add(1, Ordering::Relaxed) + 1;
+                if dropped == 1 || dropped % 1000 == 0 {
+                    log::warn!("Cronitor ingest queue is full, {dropped} event(s) dropped so far.");
+                }
+                false
+            }
+            Err(TrySendError::Disconnected(_)) => false,
+        }
+    }
+
+    /// Wait up to `timeout` for the events queued so far to be sent.
+    pub(crate) fn flush(&self, timeout: Duration) -> bool {
+        let Some(Some(queue)) = self.queue.get() else {
+            return true;
+        };
+        let deadline = Instant::now() + timeout;
+        let (done, wait) = mpsc::channel();
+        let mut item = Item::Flush(done);
+        loop {
+            match queue.try_send(item) {
+                Ok(()) => break,
+                Err(TrySendError::Disconnected(_)) => return false,
+                Err(TrySendError::Full(back)) => {
+                    if Instant::now() >= deadline {
+                        return false;
+                    }
+                    item = back;
+                    thread::sleep(Duration::from_millis(5));
+                }
+            }
+        }
+        wait.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .is_ok()
+    }
+
+    fn queue(&self) -> Option<&SyncSender<Item>> {
+        self.queue
+            .get_or_init(|| {
+                let credentials = self.credentials.clone()?;
+                let (sender, receiver) = mpsc::sync_channel(MAX_QUEUE_SIZE);
+                let worker = Worker::new(credentials, self.timeout, self.dropped.clone());
+                thread::Builder::new()
+                    .name("cronitor-ingest".to_string())
+                    .spawn(move || worker.run(receiver))
+                    .map_err(|err| log::warn!("Cronitor could not start its ingest thread: {err}"))
+                    .ok()?;
+                Some(sender)
+            })
+            .as_ref()
+    }
+}
+
+/// The sending side: owns the HTTP agent and what has been reported so far.
+struct Worker {
+    credentials: Credentials,
+    timeout: Duration,
+    agent: ureq::Agent,
+    dropped: Arc<AtomicU64>,
+    rate_limited_until: Option<Instant>,
+    reported_rate_limit: bool,
+    reported_rejected_key: bool,
+    reported_send_failure: bool,
+}
+
+impl Worker {
+    fn new(credentials: Credentials, timeout: Duration, dropped: Arc<AtomicU64>) -> Self {
+        Self {
+            credentials,
+            timeout,
+            agent: ureq::AgentBuilder::new()
+                .tls_connector(crate::tls::connector())
+                .redirects(0)
+                .build(),
+            dropped,
+            rate_limited_until: None,
+            reported_rate_limit: false,
+            reported_rejected_key: false,
+            reported_send_failure: false,
+        }
+    }
+
+    fn run(mut self, queue: Receiver<Item>) {
+        for item in queue {
+            match item {
+                Item::Event { event_id, payload } => {
+                    let sent = panic::catch_unwind(AssertUnwindSafe(|| {
+                        self.deliver(&event_id, &payload);
+                    }));
+                    if sent.is_err() {
+                        log::warn!(
+                            "Cronitor could not send an envelope: the ingest thread panicked."
+                        );
+                    }
+                }
+                Item::Flush(done) => {
+                    let _ = done.send(());
+                }
+            }
+        }
+    }
+
+    /// Send one event, or drop it while rate limited.
+    fn deliver(&mut self, event_id: &str, payload: &[u8]) {
+        if let Some(until) = self.rate_limited_until {
+            let left = until.saturating_duration_since(Instant::now());
+            if !left.is_zero() {
+                self.dropped.fetch_add(1, Ordering::Relaxed);
+                if !self.reported_rate_limit {
+                    self.reported_rate_limit = true;
+                    log::warn!(
+                        "Cronitor is rate limited for {:.0} more seconds; dropping events until then.",
+                        left.as_secs_f64()
+                    );
+                }
+                return;
+            }
+        }
+        let envelope = event_envelope(payload, event_id, &self.credentials.dsn, SystemTime::now());
+        let Some(body) = gzip(&envelope) else {
+            return;
+        };
+        let result = self
+            .agent
+            .post(&self.credentials.url)
+            .timeout(self.timeout)
+            .set("Content-Type", "application/x-sentry-envelope")
+            .set("Content-Encoding", "gzip")
+            .set("User-Agent", SDK_NAME)
+            .set("X-Sentry-Auth", &auth_header(&self.credentials.ingest_key))
+            .send_bytes(&body);
+        let response = match result {
+            Ok(response) | Err(ureq::Error::Status(_, response)) => response,
+            Err(err) => {
+                self.report_send_failure(format_args!(
+                    "Cronitor could not send an envelope: {}.",
+                    describe_transport(&err)
+                ));
+                return;
+            }
+        };
+        match response.status() {
+            200..=299 => self.reported_send_failure = false,
+            429 => {
+                let delay = retry_after(
+                    response.header("X-Sentry-Rate-Limits"),
+                    response.header("Retry-After"),
+                );
+                self.rate_limited_until = Some(Instant::now() + delay);
+                self.reported_rate_limit = false;
+                log::warn!(
+                    "Cronitor rate limited the envelope (HTTP 429); not sending for {:.0} seconds.",
+                    delay.as_secs_f64()
+                );
+            }
+            status @ (401 | 403) => {
+                if !self.reported_rejected_key {
+                    self.reported_rejected_key = true;
+                    log::error!(
+                        "Cronitor rejected the ingest key (HTTP {status}). Check CRONITOR_INGEST_KEY or Config::with_ingest_key."
+                    );
+                }
+            }
+            status => self.report_send_failure(format_args!(
+                "Cronitor rejected an envelope with HTTP {status}."
+            )),
+        }
+    }
+
+    /// Log a failed send, unless one was logged since the last send that succeeded.
+    fn report_send_failure(&mut self, message: std::fmt::Arguments<'_>) {
+        if !self.reported_send_failure {
+            self.reported_send_failure = true;
+            log::warn!("{message} Further failures are not logged until a send succeeds.");
+        }
+    }
+}
+
+fn gzip(data: &[u8]) -> Option<Vec<u8>> {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::new(6));
+    encoder.write_all(data).ok()?;
+    encoder.finish().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const KEY: &str = "0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn credentials_build_the_envelope_url_and_dsn() {
+        let c = Credentials::new(KEY, "https://cronitor.link").unwrap();
+        assert_eq!(c.url, "https://cronitor.link/e");
+        assert_eq!(c.dsn, format!("https://{KEY}@cronitor.link/1"));
+
+        let c = Credentials::new(KEY, "http://127.0.0.1:9000/proxy/x").unwrap();
+        assert_eq!(c.url, "http://127.0.0.1:9000/proxy/x/e");
+        assert_eq!(c.dsn, format!("http://{KEY}@127.0.0.1:9000/proxy/x/1"));
+
+        let c = Credentials::new(KEY, "https://[::1]:8443").unwrap();
+        assert_eq!(c.url, "https://[::1]:8443/e");
+    }
+
+    #[test]
+    fn a_url_or_dsn_is_not_an_ingest_key() {
+        for key in [
+            "",
+            "  ",
+            "https://cronitor.link/e",
+            "https://0123456789abcdef0123456789abcdef@cronitor.link/1",
+            "abc@host",
+        ] {
+            assert_eq!(
+                Credentials::new(key, "https://cronitor.link"),
+                None,
+                "{key:?}"
+            );
+        }
+        for url in [
+            "ftp://cronitor.link",
+            "https://",
+            "https://host:port",
+            "cronitor.link",
+        ] {
+            assert_eq!(Credentials::new(KEY, url), None, "{url:?}");
+        }
+    }
+
+    #[test]
+    fn timestamps_are_rfc3339_utc_with_microseconds() {
+        let at = |secs: u64, micros: u32| UNIX_EPOCH + Duration::new(secs, micros * 1_000);
+        assert_eq!(format_timestamp(at(0, 0)), "1970-01-01T00:00:00.000000Z");
+        assert_eq!(
+            format_timestamp(at(951_782_399, 1)),
+            "2000-02-28T23:59:59.000001Z"
+        );
+        assert_eq!(
+            format_timestamp(at(951_782_400, 0)),
+            "2000-02-29T00:00:00.000000Z"
+        );
+        assert_eq!(
+            format_timestamp(at(1_796_342_400, 123_456)),
+            "2026-12-04T00:00:00.123456Z"
+        );
+    }
+
+    #[test]
+    fn envelope_has_three_lines_and_the_length_counts_bytes() {
+        let payload = "{\"message\":\"h\u{e9}llo\"}".as_bytes();
+        let bytes = event_envelope(payload, "ab", "https://k@h/1", UNIX_EPOCH);
+        let text = String::from_utf8(bytes).unwrap();
+        let lines: Vec<&str> = text.split('\n').collect();
+        assert_eq!(lines.len(), 4);
+        assert_eq!(lines[3], "");
+        let header: Value = serde_json::from_str(lines[0]).unwrap();
+        assert_eq!(
+            header,
+            json!({
+                "event_id": "ab",
+                "sent_at": "1970-01-01T00:00:00.000000Z",
+                "sdk": {"name": "cronitor-rust", "version": SDK_VERSION},
+                "dsn": "https://k@h/1",
+            })
+        );
+        let item: Value = serde_json::from_str(lines[1]).unwrap();
+        assert_eq!(
+            item,
+            json!({"type": "event", "content_type": "application/json", "length": payload.len()})
+        );
+        assert_eq!(lines[2].as_bytes(), payload);
+    }
+
+    fn frames(count: usize, context: usize) -> Value {
+        let line = "x".repeat(context);
+        Value::Array(
+            (0..count)
+                .map(|i| {
+                    json!({
+                        "function": format!("f{i}"),
+                        "context_line": "boom()",
+                        "pre_context": [line],
+                        "post_context": [line],
+                    })
+                })
+                .collect(),
+        )
+    }
+
+    fn event(frame_count: usize, context: usize, extra: usize) -> Value {
+        json!({
+            "event_id": "ab",
+            "extra": {"blob": "e".repeat(extra)},
+            "exception": {"values": [
+                {"type": "Cause", "value": "c"},
+                {"type": "Error", "value": "v", "stacktrace": {"frames": frames(frame_count, context)}},
+            ]},
+        })
+    }
+
+    fn trimmed(event: Value) -> Value {
+        let bytes = event_bytes(event).unwrap();
+        assert!(bytes.len() <= MAX_EVENT_BYTES, "{} bytes", bytes.len());
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[test]
+    fn a_small_event_is_sent_as_it_is() {
+        let original = event(3, 10, 10);
+        assert_eq!(trimmed(original.clone()), original);
+    }
+
+    #[test]
+    fn an_oversized_event_loses_source_context_then_extra_then_frames() {
+        let out = trimmed(event(30, 20_000, 10));
+        let kept = &out["exception"]["values"][1]["stacktrace"]["frames"];
+        assert_eq!(kept.as_array().unwrap().len(), 30);
+        assert_eq!(kept[0]["context_line"], "boom()");
+        assert!(kept[0].get("pre_context").is_none());
+        assert_eq!(out["extra"]["blob"], "e".repeat(10));
+        assert_eq!(
+            out["extra"]["_trimmed"],
+            "source context dropped: event over 900 KB"
+        );
+
+        let out = trimmed(event(30, 20_000, 3_000_000));
+        assert_eq!(
+            out["extra"],
+            json!({"_trimmed": "source context dropped; extra dropped: event over 900 KB"})
+        );
+
+        let mut huge = event(100, 10, 10);
+        for frame in huge["exception"]["values"][1]["stacktrace"]["frames"]
+            .as_array_mut()
+            .unwrap()
+        {
+            frame["function"] = Value::String("f".repeat(20_000));
+        }
+        let out = trimmed(huge);
+        let kept = out["exception"]["values"][1]["stacktrace"]["frames"]
+            .as_array()
+            .unwrap();
+        assert_eq!(kept.len(), 20);
+        assert_eq!(
+            out["extra"]["_trimmed"],
+            "source context dropped; extra dropped; frames cut to the last 20 per exception: event over 900 KB"
+        );
+    }
+
+    #[test]
+    fn retry_after_prefers_sentry_rate_limits_and_is_capped() {
+        let secs = |limits, retry| retry_after(limits, retry).as_secs_f64();
+        assert_eq!(secs(Some("7:error:org, 30::org"), Some("20")), 7.0);
+        assert_eq!(secs(None, Some("20")), 20.0);
+        assert_eq!(secs(Some("soon"), Some(" 2.5 ")), 2.5);
+        assert_eq!(secs(None, Some("3600")), 60.0);
+        assert_eq!(secs(None, Some("-5")), 0.0);
+        assert_eq!(secs(None, Some("Wed, 21 Oct 2026 07:28:00 GMT")), 60.0);
+        assert_eq!(secs(None, Some("nan")), 60.0);
+        assert_eq!(secs(None, None), 60.0);
+    }
+}

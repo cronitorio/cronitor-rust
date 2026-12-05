@@ -430,9 +430,10 @@ dependencies = [
 
 [[package]]
 name = "cronitor-sdk"
-version = "2.0.1"
+version = "3.0.0"
 dependencies = [
  "env_logger",
+ "flate2",
  "hostname",
  "httpmock",
  "log",

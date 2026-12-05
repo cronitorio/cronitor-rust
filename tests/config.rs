@@ -10,6 +10,47 @@ fn config_new_has_spec_defaults() {
     assert_eq!(config.environment(), None);
     assert_eq!(config.timeout(), Duration::from_secs(10));
     assert_eq!(config.config_path(), None);
+    assert_eq!(config.ingest_key(), None);
+    assert_eq!(config.ingest_url(), "https://cronitor.link");
+    assert_eq!(config.ingest_timeout(), Duration::from_secs(5));
+    assert_eq!(config.release(), None);
+    assert!(config.capture_exceptions());
+}
+
+#[test]
+fn config_builders_set_the_ingest_settings() {
+    let config = Config::new()
+        .with_ingest_key("0123456789abcdef0123456789abcdef")
+        .with_ingest_url("https://eu.cronitor.link/")
+        .with_ingest_timeout(Duration::from_millis(1500))
+        .with_release("2.4.1")
+        .with_capture_exceptions(false);
+    assert_eq!(
+        config.ingest_key(),
+        Some("0123456789abcdef0123456789abcdef")
+    );
+    assert_eq!(config.ingest_url(), "https://eu.cronitor.link");
+    assert_eq!(config.ingest_timeout(), Duration::from_millis(1500));
+    assert_eq!(config.release(), Some("2.4.1"));
+    assert!(!config.capture_exceptions());
+}
+
+#[test]
+fn ingest_url_gets_https_and_keeps_a_path_prefix() {
+    let url = |raw: &str| Config::new().with_ingest_url(raw).ingest_url().to_string();
+    assert_eq!(url("eu.cronitor.link"), "https://eu.cronitor.link");
+    assert_eq!(
+        url(" proxy.internal:8443/cronitor// "),
+        "https://proxy.internal:8443/cronitor"
+    );
+    assert_eq!(url("http://127.0.0.1:9000"), "http://127.0.0.1:9000");
+    assert_eq!(url("  "), "https://cronitor.link");
+}
+
+#[test]
+fn ingest_timeout_that_is_not_positive_gives_the_default() {
+    let config = Config::new().with_ingest_timeout(Duration::ZERO);
+    assert_eq!(config.ingest_timeout(), Duration::from_secs(5));
 }
 
 #[test]
@@ -42,6 +83,10 @@ fn config_from_env_reads_cronitor_variables() {
         ("CRONITOR_ENVIRONMENT", "prod"),
         ("CRONITOR_TIMEOUT", "25"),
         ("CRONITOR_CONFIG", "/etc/cronitor.yaml"),
+        ("CRONITOR_INGEST_KEY", "0123456789abcdef0123456789abcdef"),
+        ("CRONITOR_INGEST_URL", "eu.cronitor.link"),
+        ("CRONITOR_INGEST_TIMEOUT", "2.5"),
+        ("CRONITOR_RELEASE", "2.4.1"),
     ];
     for (k, v) in vars {
         std::env::set_var(k, v);
@@ -61,6 +106,20 @@ fn config_from_env_reads_cronitor_variables() {
             .map(|p| p.to_string_lossy().into_owned()),
         Some("/etc/cronitor.yaml".to_string())
     );
+    assert_eq!(
+        config.ingest_key(),
+        Some("0123456789abcdef0123456789abcdef")
+    );
+    assert_eq!(config.ingest_url(), "https://eu.cronitor.link");
+    assert_eq!(config.ingest_timeout(), Duration::from_millis(2500));
+    assert_eq!(config.release(), Some("2.4.1"));
+
+    for bad in ["abc", "0", "-3", "nan", "inf", "1e400", ""] {
+        std::env::set_var("CRONITOR_INGEST_TIMEOUT", bad);
+        let config = Config::from_env();
+        std::env::remove_var("CRONITOR_INGEST_TIMEOUT");
+        assert_eq!(config.ingest_timeout(), Duration::from_secs(5), "{bad:?}");
+    }
 
     // Empty / unparsable values fall back to the defaults.
     std::env::set_var("CRONITOR_API_KEY", "");
