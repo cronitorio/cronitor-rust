@@ -4,6 +4,7 @@
 //! `cronitor.monitor` and `cronitor.series`. Inside [`Client::job`] both are
 //! filled in for captures made on the job's thread.
 
+use std::any::{Any, TypeId};
 use std::backtrace::Backtrace;
 use std::cell::RefCell;
 use std::collections::hash_map::{DefaultHasher, RandomState};
@@ -164,8 +165,40 @@ struct JobFrame {
 
 thread_local! {
     static JOBS: RefCell<Vec<JobFrame>> = const { RefCell::new(Vec::new()) };
-    /// The stack of the latest panic on this thread, recorded by the panic hook.
-    static PANIC_STACK: RefCell<Option<Backtrace>> = const { RefCell::new(None) };
+    /// The latest panic on this thread that the panic hook saw, and its stack.
+    static PANIC_STACK: RefCell<Option<(PanicId, Backtrace)>> = const { RefCell::new(None) };
+}
+
+/// What tells one panic from another: the type of its payload and, when the
+/// payload is text, the message.
+///
+/// The panic hook records a stack, and the job wrapper later catches a
+/// payload. They need not be the same panic: `resume_unwind` runs no hook,
+/// so a job that re-raises the panic of a worker thread would otherwise get
+/// the stack of an earlier panic that it had caught itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PanicId {
+    payload: TypeId,
+    message: Option<String>,
+}
+
+impl PanicId {
+    pub(crate) fn of(payload: &(dyn Any + Send)) -> Self {
+        let message = if let Some(text) = payload.downcast_ref::<&str>() {
+            Some((*text).to_string())
+        } else {
+            payload.downcast_ref::<String>().cloned()
+        };
+        Self {
+            payload: payload.type_id(),
+            message,
+        }
+    }
+
+    /// The panic message, when the payload is a `&str` or a `String`.
+    pub(crate) fn message(&self) -> Option<&str> {
+        self.message.as_deref()
+    }
 }
 
 /// Marks a job as running on this thread until it is dropped.
@@ -184,7 +217,7 @@ pub(crate) fn enter_job(
     if capture_panics {
         install_panic_hook();
     }
-    take_panic_stack();
+    forget_panic_stack();
     let frame = JobFrame {
         monitor: monitor.to_string(),
         series: series.to_string(),
@@ -204,8 +237,18 @@ pub(crate) fn enter_job(
 
 impl Drop for JobGuard {
     fn drop(&mut self) {
-        if self.entered {
-            let _ = JOBS.try_with(|jobs| jobs.try_borrow_mut().map(|mut jobs| jobs.pop()));
+        if !self.entered {
+            return;
+        }
+        let last = JOBS.try_with(|jobs| {
+            jobs.try_borrow_mut().is_ok_and(|mut jobs| {
+                jobs.pop();
+                jobs.is_empty()
+            })
+        });
+        // an outer job may still want the stack of the panic passing through
+        if last == Ok(true) {
+            forget_panic_stack();
         }
     }
 }
@@ -221,13 +264,13 @@ fn install_panic_hook() {
     INSTALL.call_once(|| {
         let previous = panic::take_hook();
         panic::set_hook(Box::new(move |info| {
-            record_panic_stack();
+            record_panic_stack(info.payload());
             previous(info);
         }));
     });
 }
 
-fn record_panic_stack() {
+fn record_panic_stack(payload: &(dyn Any + Send)) {
     let wanted = JOBS
         .try_with(|jobs| {
             jobs.try_borrow()
@@ -235,17 +278,24 @@ fn record_panic_stack() {
         })
         .unwrap_or(false);
     if wanted {
-        let stack = Backtrace::force_capture();
-        let _ =
-            PANIC_STACK.try_with(|slot| slot.try_borrow_mut().map(|mut slot| *slot = Some(stack)));
+        let recorded = (PanicId::of(payload), Backtrace::force_capture());
+        let _ = PANIC_STACK
+            .try_with(|slot| slot.try_borrow_mut().map(|mut slot| *slot = Some(recorded)));
     }
 }
 
-fn take_panic_stack() -> Option<Backtrace> {
-    PANIC_STACK
+/// The stack that the panic hook recorded on this thread, when it is the
+/// stack of `panic`. The record is dropped either way.
+fn take_panic_stack(panic: &PanicId) -> Option<Backtrace> {
+    let (recorded, stack) = PANIC_STACK
         .try_with(|slot| slot.try_borrow_mut().ok().and_then(|mut slot| slot.take()))
         .ok()
-        .flatten()
+        .flatten()?;
+    (recorded == *panic).then_some(stack)
+}
+
+fn forget_panic_stack() {
+    let _ = PANIC_STACK.try_with(|slot| slot.try_borrow_mut().map(|mut slot| slot.take()));
 }
 
 fn text_hash(text: &str) -> u64 {
@@ -329,8 +379,8 @@ impl Mechanism {
 pub(crate) enum Failure {
     /// The job returned an error of the type with this `std::any::type_name`.
     Error(&'static str),
-    /// The job panicked.
-    Panic,
+    /// The job panicked with this payload.
+    Panic(PanicId),
 }
 
 impl Client {
@@ -423,8 +473,8 @@ impl Client {
                     let stack = Backtrace::force_capture();
                     (module, name, stack::frames(&stack, false, &rules))
                 }
-                Failure::Panic => {
-                    let frames = match take_panic_stack() {
+                Failure::Panic(panic) => {
+                    let frames = match take_panic_stack(&panic) {
                         Some(stack) => stack::frames(&stack, true, &rules),
                         None => stack::frames(&Backtrace::force_capture(), false, &rules),
                     };
@@ -737,6 +787,35 @@ fn new_event_id() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_recorded_panic_stack_is_for_one_panic_and_ends_with_the_job() {
+        let panic_of = |message: &str| PanicId::of(&message.to_string());
+        let job = enter_job("panic-stack", "1", None, true);
+        let who = String::from("job");
+        let caught = panic::catch_unwind(|| panic!("caught by the {who}"));
+        assert!(caught.is_err());
+        assert!(take_panic_stack(&panic_of("another panic")).is_none());
+
+        let caught = panic::catch_unwind(|| panic!("caught by the {who}"));
+        let caught = PanicId::of(&*caught.unwrap_err());
+        assert_eq!(caught, panic_of("caught by the job"));
+        assert_eq!(caught.message(), Some("caught by the job"));
+        assert!(take_panic_stack(&caught).is_some());
+        assert!(take_panic_stack(&caught).is_none(), "it is taken once");
+
+        // a payload that is not text has no message; its type tells it apart
+        assert_eq!(PanicId::of(&7_u8).message(), None);
+        assert_ne!(PanicId::of(&7_u8), PanicId::of(&7_u16));
+        assert_ne!(PanicId::of(&"text"), panic_of("text"));
+
+        let caught = panic::catch_unwind(|| panic!("left behind"));
+        assert!(caught.is_err());
+        let recorded = || PANIC_STACK.with(|slot| slot.borrow().is_some());
+        assert!(recorded());
+        drop(job);
+        assert!(!recorded(), "the last job on the thread drops it");
+    }
 
     #[test]
     fn type_names_are_split_into_module_and_name() {

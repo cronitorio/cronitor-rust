@@ -189,6 +189,46 @@ fn a_panicking_job_sends_the_stack_of_the_panic_and_resumes_it() {
     }
 }
 
+#[inline(never)]
+fn caught_inside_the_job() {
+    panic!("a panic the job recovers from");
+}
+
+#[test]
+fn a_panic_raised_again_does_not_get_the_stack_of_an_earlier_caught_panic() {
+    let key = "1000000000000000000000000000000a";
+    let (_server, client) = collector(key);
+
+    let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
+        client.job::<(), String, _>("stale-panic-stack", || {
+            let caught = panic::catch_unwind(caught_inside_the_job);
+            assert!(caught.is_err());
+            // what a caller of `thread::join` or of a task's `JoinError` does
+            // with the panic of a worker: no panic hook runs for it
+            panic::resume_unwind(Box::new("worker failed: disk full".to_string()))
+        })
+    }));
+    assert!(outcome.is_err());
+
+    let events = common::events(key);
+    assert_eq!(events.len(), 1);
+    let exception = &events[0]["exception"]["values"][0];
+    assert_eq!(exception["value"], "worker failed: disk full");
+    let functions = functions(exception);
+    assert!(
+        !functions
+            .iter()
+            .any(|f| f.contains("caught_inside_the_job")),
+        "the stack is the one of another panic: {functions:?}"
+    );
+    assert!(
+        functions
+            .iter()
+            .any(|f| f.contains("a_panic_raised_again_does_not_get_the_stack")),
+        "the stack is the one of the job: {functions:?}"
+    );
+}
+
 #[test]
 fn an_error_captured_inside_the_job_is_not_sent_again_by_the_wrapper() {
     let key = "10000000000000000000000000000003";

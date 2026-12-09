@@ -47,6 +47,13 @@ old group stops receiving events and can be resolved.
   with `debug = "line-tables-only"`, where function names have no module path, an include
   entry for a whole crate matches by the crate's directory in the cargo registry.
 
+### Fixed
+
+- A job that caught a panic itself and then failed with another panic passed on by
+  `std::panic::resume_unwind` (the panic of a joined thread or task) sent the second
+  panic's message with the first panic's stack. The recorded stack is now used only for
+  the panic it was recorded for, and is dropped when the job ends.
+
 ## [3.0.0] - 2026-12-05
 
 This release adds error tracking and makes the SDK work like the Python, Ruby and JS

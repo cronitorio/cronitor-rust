@@ -5,7 +5,7 @@ use std::panic::{self, AssertUnwindSafe};
 
 use serde_json::Value;
 
-use crate::capture::{enter_job, Failure};
+use crate::capture::{enter_job, Failure, PanicId};
 use crate::http::describe;
 use crate::monitor::unix_time;
 use crate::util::{display_text, truncate};
@@ -83,6 +83,9 @@ impl Client {
     /// that event to be sent before it returns. For an `Err` the event has
     /// the type name and `Display` text of the error and the stack of the
     /// code that called the job; for a panic it has the stack of the panic.
+    /// A panic that the closure passes on with `std::panic::resume_unwind`,
+    /// such as the panic of a thread it joined, has no stack of its own on
+    /// this thread: its event has the stack of the code that called the job.
     /// An error with the same text that the closure passed to
     /// [`Client::capture_error`] on this thread, or that an inner job sent, is
     /// not sent again. Turn this off with
@@ -155,17 +158,12 @@ impl Client {
                 Err(err)
             }
             Err(payload) => {
-                let message = if let Some(s) = payload.downcast_ref::<&str>() {
-                    (*s).to_string()
-                } else if let Some(s) = payload.downcast_ref::<String>() {
-                    s.clone()
-                } else {
-                    "job panicked".to_string()
-                };
+                let panic = PanicId::of(&*payload);
+                let message = panic.message().unwrap_or("job panicked").to_string();
                 finish(State::Fail, Some(message.clone()));
                 if capture {
                     self.capture_job_failure(
-                        Failure::Panic,
+                        Failure::Panic(panic),
                         &message,
                         monitor.key(),
                         &series,
