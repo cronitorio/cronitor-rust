@@ -191,7 +191,7 @@ A build with `debug = "line-tables-only"` names functions without their module p
 
 Stack frames need debug information: build with `debug = true` or `debug = "line-tables-only"` in your release profile to get file names and line numbers.
 
-Queued events are sent by a background thread that does not outlive the process. Call `client.flush(Duration::from_secs(2))` before the process exits, for example at the end of `main` or of a serverless handler. It returns `true` when every queued event was sent in time.
+Queued events are sent by a background thread that does not outlive the process. Call `client.flush(Duration::from_secs(2))` before the process exits, for example at the end of `main` or of a serverless handler. It returns `true` when every event queued since the last `flush` was sent in time and accepted by Cronitor, and `false` when the timeout passed first or an event was lost (rate limited, rejected, not delivered, or dropped because the queue was full).
 
 #### Errors inside `Client::job`
 

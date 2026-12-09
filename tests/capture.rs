@@ -215,6 +215,49 @@ fn huge_and_hostile_values_are_capped_and_the_event_stays_under_one_megabyte() {
 }
 
 #[test]
+fn flush_is_true_only_when_every_event_was_accepted() {
+    let key = "00000000000000000000000000000011";
+    let server = MockServer::start();
+    let client = client_for(&server, key);
+    let answer = |status: u16| {
+        server.mock(|when, then| {
+            when.method(POST).path("/e");
+            then.status(status);
+        })
+    };
+    let capture = |text: &str| client.capture_message(text, CaptureOptions::new()).unwrap();
+
+    let mut accepted = answer(200);
+    capture("accepted");
+    assert!(client.flush(FLUSH));
+    accepted.delete();
+
+    let mut failing = answer(500);
+    capture("refused");
+    capture("refused too");
+    assert!(!client.flush(FLUSH), "two events were not accepted");
+    assert!(client.flush(FLUSH), "they are reported once");
+    failing.delete();
+
+    let mut accepted = answer(200);
+    capture("accepted again");
+    assert!(client.flush(FLUSH));
+    accepted.delete();
+
+    let limited = server.mock(|when, then| {
+        when.method(POST).path("/e");
+        then.status(429).header("Retry-After", "30");
+    });
+    capture("rate limited");
+    assert!(!client.flush(FLUSH));
+    capture("dropped while rate limited");
+    assert!(!client.flush(FLUSH));
+    assert_eq!(limited.hits(), 1);
+    // every clone of a client shares the queue and so the answer
+    assert!(client.clone().flush(FLUSH));
+}
+
+#[test]
 fn envelope_posts_do_not_follow_redirects() {
     let key = "00000000000000000000000000000005";
     let server = MockServer::start();
@@ -230,7 +273,7 @@ fn envelope_posts_do_not_follow_redirects() {
     client
         .capture_message("hello", CaptureOptions::new())
         .unwrap();
-    assert!(client.flush(FLUSH));
+    assert!(!client.flush(FLUSH), "a redirect is not an accepted event");
     assert_eq!(redirect.hits(), 1);
     assert_eq!(elsewhere.hits(), 0);
 }
@@ -250,7 +293,7 @@ fn a_rate_limited_client_drops_events_without_sending_them() {
     client
         .capture_message("second", CaptureOptions::new())
         .unwrap();
-    assert!(client.flush(FLUSH));
+    assert!(!client.flush(FLUSH));
     assert_eq!(limited.hits(), 1);
 }
 
@@ -320,7 +363,10 @@ fn envelopes_time_out_after_the_ingest_timeout() {
         .capture_message("slow", CaptureOptions::new())
         .unwrap();
     let started = Instant::now();
-    assert!(client.flush(Duration::from_secs(3)));
+    assert!(
+        !client.flush(Duration::from_secs(3)),
+        "the queue is empty but the event was not accepted"
+    );
     assert!(
         started.elapsed() < Duration::from_secs(2),
         "{:?}",

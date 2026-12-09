@@ -508,7 +508,7 @@ impl Client {
             Some(event_id)
         });
         if event_id.is_some() {
-            self.transport.flush(JOB_FLUSH_TIMEOUT);
+            self.transport.wait_until_handled(JOB_FLUSH_TIMEOUT);
         }
     }
 
@@ -526,7 +526,14 @@ impl Client {
     }
 
     /// Wait up to `timeout` for queued events to be sent. Returns `true`
-    /// when the queue was emptied in time.
+    /// when that was done in time and Cronitor accepted every event queued
+    /// since the last call of `flush` on this client or a clone of it.
+    ///
+    /// It returns `false` when the timeout passed first, and when an event
+    /// was lost: dropped because the queue was full or Cronitor was rate
+    /// limiting, rejected, or not delivered. Lost events are not sent again;
+    /// the reason is logged. With no ingest key nothing is queued and the
+    /// result is `true`.
     ///
     /// Events are sent by a background thread that ends with the process, so
     /// call this before the process exits, for example at the end of `main`

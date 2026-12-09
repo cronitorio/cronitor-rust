@@ -265,8 +265,17 @@ pub(crate) fn retry_after(rate_limits: Option<&str>, retry_after: Option<&str>) 
 }
 
 enum Item {
-    Event { event_id: String, payload: Vec<u8> },
-    Flush(mpsc::Sender<()>),
+    Event {
+        event_id: String,
+        payload: Vec<u8>,
+    },
+    /// Answer when every item queued before this one has been handled:
+    /// `true` when no event was lost. With `report` the count of lost
+    /// events starts again, otherwise the answer is always `true`.
+    Flush {
+        done: mpsc::Sender<bool>,
+        report: bool,
+    },
 }
 
 /// The caller's side of one client's event queue.
@@ -280,6 +289,8 @@ pub(crate) struct Transport {
     timeout: Duration,
     queue: OnceLock<Option<SyncSender<Item>>>,
     dropped: Arc<AtomicU64>,
+    /// Events that Cronitor did not accept since the last [`Transport::flush`].
+    lost: Arc<AtomicU64>,
     reported_missing_key: AtomicBool,
     reported_invalid_key: AtomicBool,
 }
@@ -293,6 +304,7 @@ impl Transport {
             timeout: config.ingest_timeout(),
             queue: OnceLock::new(),
             dropped: Arc::new(AtomicU64::new(0)),
+            lost: Arc::new(AtomicU64::new(0)),
             reported_missing_key: AtomicBool::new(false),
             reported_invalid_key: AtomicBool::new(false),
         }
@@ -340,6 +352,7 @@ impl Transport {
         match queue.try_send(item) {
             Ok(()) => true,
             Err(TrySendError::Full(_)) => {
+                self.lost.fetch_add(1, Ordering::Relaxed);
                 let dropped = self.dropped.fetch_add(1, Ordering::Relaxed) + 1;
                 if dropped == 1 || dropped % 1000 == 0 {
                     log::warn!("Cronitor ingest queue is full, {dropped} event(s) dropped so far.");
@@ -350,14 +363,27 @@ impl Transport {
         }
     }
 
-    /// Wait up to `timeout` for the events queued so far to be sent.
+    /// Wait up to `timeout` for the events queued so far to be sent. True
+    /// when that happened in time and Cronitor accepted every event queued
+    /// since the last call.
     pub(crate) fn flush(&self, timeout: Duration) -> bool {
+        self.wait(timeout, true)
+    }
+
+    /// Wait up to `timeout` for the events queued so far to be handled,
+    /// accepted or not. What became of them is left for the next
+    /// [`Transport::flush`] to tell.
+    pub(crate) fn wait_until_handled(&self, timeout: Duration) {
+        self.wait(timeout, false);
+    }
+
+    fn wait(&self, timeout: Duration, report: bool) -> bool {
         let Some(Some(queue)) = self.queue.get() else {
             return true;
         };
         let deadline = Instant::now() + timeout;
         let (done, wait) = mpsc::channel();
-        let mut item = Item::Flush(done);
+        let mut item = Item::Flush { done, report };
         loop {
             match queue.try_send(item) {
                 Ok(()) => break,
@@ -372,7 +398,7 @@ impl Transport {
             }
         }
         wait.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .is_ok()
+            .unwrap_or(false)
     }
 
     fn queue(&self) -> Option<&SyncSender<Item>> {
@@ -380,7 +406,8 @@ impl Transport {
             .get_or_init(|| {
                 let credentials = self.credentials.clone()?;
                 let (sender, receiver) = mpsc::sync_channel(MAX_QUEUE_SIZE);
-                let worker = Worker::new(credentials, self.timeout, self.dropped.clone());
+                let counters = (self.dropped.clone(), self.lost.clone());
+                let worker = Worker::new(credentials, self.timeout, counters);
                 thread::Builder::new()
                     .name("cronitor-ingest".to_string())
                     .spawn(move || worker.run(receiver))
@@ -398,6 +425,7 @@ struct Worker {
     timeout: Duration,
     agent: ureq::Agent,
     dropped: Arc<AtomicU64>,
+    lost: Arc<AtomicU64>,
     rate_limited_until: Option<Instant>,
     reported_rate_limit: bool,
     reported_rejected_key: bool,
@@ -405,7 +433,11 @@ struct Worker {
 }
 
 impl Worker {
-    fn new(credentials: Credentials, timeout: Duration, dropped: Arc<AtomicU64>) -> Self {
+    fn new(
+        credentials: Credentials,
+        timeout: Duration,
+        (dropped, lost): (Arc<AtomicU64>, Arc<AtomicU64>),
+    ) -> Self {
         Self {
             credentials,
             timeout,
@@ -414,6 +446,7 @@ impl Worker {
                 .redirects(0)
                 .build(),
             dropped,
+            lost,
             rate_limited_until: None,
             reported_rate_limit: false,
             reported_rejected_key: false,
@@ -425,24 +458,31 @@ impl Worker {
         for item in queue {
             match item {
                 Item::Event { event_id, payload } => {
-                    let sent = panic::catch_unwind(AssertUnwindSafe(|| {
-                        self.deliver(&event_id, &payload);
-                    }));
-                    if sent.is_err() {
+                    let accepted =
+                        panic::catch_unwind(AssertUnwindSafe(|| self.deliver(&event_id, &payload)));
+                    if accepted.is_err() {
                         log::warn!(
                             "Cronitor could not send an envelope: the ingest thread panicked."
                         );
                     }
+                    if !accepted.unwrap_or(false) {
+                        self.lost.fetch_add(1, Ordering::Relaxed);
+                    }
                 }
-                Item::Flush(done) => {
-                    let _ = done.send(());
+                Item::Flush { done, report } => {
+                    let lost = match report {
+                        true => self.lost.swap(0, Ordering::Relaxed),
+                        false => 0,
+                    };
+                    let _ = done.send(lost == 0);
                 }
             }
         }
     }
 
-    /// Send one event, or drop it while rate limited.
-    fn deliver(&mut self, event_id: &str, payload: &[u8]) {
+    /// Send one event, or drop it while rate limited. True when Cronitor
+    /// accepted it.
+    fn deliver(&mut self, event_id: &str, payload: &[u8]) -> bool {
         if let Some(until) = self.rate_limited_until {
             let left = until.saturating_duration_since(Instant::now());
             if !left.is_zero() {
@@ -454,12 +494,12 @@ impl Worker {
                         left.as_secs_f64()
                     );
                 }
-                return;
+                return false;
             }
         }
         let envelope = event_envelope(payload, event_id, &self.credentials.dsn, SystemTime::now());
         let Some(body) = gzip(&envelope) else {
-            return;
+            return false;
         };
         let result = self
             .agent
@@ -477,11 +517,14 @@ impl Worker {
                     "Cronitor could not send an envelope: {}.",
                     describe_transport(&err)
                 ));
-                return;
+                return false;
             }
         };
         match response.status() {
-            200..=299 => self.reported_send_failure = false,
+            200..=299 => {
+                self.reported_send_failure = false;
+                return true;
+            }
             429 => {
                 let delay = retry_after(
                     response.header("X-Sentry-Rate-Limits"),
@@ -506,6 +549,7 @@ impl Worker {
                 "Cronitor rejected an envelope with HTTP {status}."
             )),
         }
+        false
     }
 
     /// Log a failed send, unless one was logged since the last send that succeeded.

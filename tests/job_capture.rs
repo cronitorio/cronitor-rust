@@ -439,6 +439,30 @@ fn captures_inside_a_job_are_bound_to_its_run_on_the_same_thread_only() {
 }
 
 #[test]
+fn flush_after_a_job_tells_that_the_event_of_the_job_was_not_accepted() {
+    let server = MockServer::start();
+    server.mock(|when, then| {
+        when.method(GET).path_contains("/p/");
+        then.status(200);
+    });
+    let refused = server.mock(|when, then| {
+        when.method(POST).path("/e");
+        then.status(500);
+    });
+    let config = Config::new()
+        .with_api_key(API_KEY)
+        .with_ingest_key("1000000000000000000000000000000c")
+        .with_ingest_url(server.base_url());
+    let client = Client::new(config);
+
+    let result: Result<(), String> = client.job("refused-event", || Err("failed".to_string()));
+    assert!(result.is_err());
+    // the wrapper has waited for the event: its wait does not use up the answer
+    assert_eq!(refused.hits(), 1);
+    assert!(!client.flush(Duration::from_secs(5)));
+}
+
+#[test]
 fn the_wrapper_waits_at_most_two_seconds_for_its_event_and_returns_the_job_error() {
     let server = MockServer::start();
     server.mock(|when, then| {

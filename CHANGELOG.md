@@ -60,6 +60,11 @@ old group stops receiving events and can be resolved.
   error prints them in its alternate (`{:#}`) form, as `anyhow::Error` and `eyre::Report`
   do: `nightly import: read orders.csv: No such file or directory` instead of
   `nightly import`. Other errors are sent as before, and so is the `fail` ping.
+- `Client::flush` returns `true` only when Cronitor accepted every event queued since the
+  last call. In 3.0.0 it returned `true` as soon as the queue was empty, also when the
+  events in it had been rate limited, rejected or lost to a network error, which is not
+  what the README said. A caller that treats `false` as "timed out" now also gets it for
+  lost events.
 
 ### Fixed
 
