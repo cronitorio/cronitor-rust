@@ -18,6 +18,12 @@ old group stops receiving events and can be resolved.
   depended on the directory the process was started from. `filename` no longer depends on
   the working directory or the build directory either (`src/jobs/import.rs`), and
   `abs_path` is absolute.
+- Function names are normalized before they are sent: `{closure#3}` and the `{{closure}}`
+  of Rust 1.75 are both `{closure}`, generic arguments and a trailing `::h<hash>` are
+  removed, and a method is `myapp::Worker::run` for every compiler. In 3.0.0 a group
+  changed with the compiler version, with a closure added earlier in the same function and
+  with a changed type argument. The name as the compiler wrote it is sent as
+  `raw_function` when it differs.
 
 ## [3.0.0] - 2026-12-05
 

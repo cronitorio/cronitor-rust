@@ -435,6 +435,49 @@ fn capture_error_sends_the_chain_oldest_first_with_the_call_site_stack() {
     assert!(frames.iter().any(|f| f["in_app"] == false), "{functions:?}");
 }
 
+/// Generic, so that current compilers put its type argument in the symbol name.
+#[inline(never)]
+fn report<E: std::error::Error>(client: &Client, error: &E) {
+    client.capture_error(error, CaptureOptions::new()).unwrap();
+}
+
+#[test]
+fn frames_have_normalized_function_names_and_the_raw_name_beside_them() {
+    let key = "0000000000000000000000000000000e";
+    let server = MockServer::start();
+    common::collect_envelopes(&server, "/e", 200);
+    let client = client_for(&server, key);
+
+    report(&client, &DiskFull);
+    assert!(client.flush(FLUSH));
+
+    let event = &common::events(key)[0];
+    let frames = event["exception"]["values"][0]["stacktrace"]["frames"]
+        .as_array()
+        .unwrap();
+    let functions: Vec<&str> = frames
+        .iter()
+        .map(|f| f["function"].as_str().unwrap())
+        .collect();
+    let caller = frames
+        .iter()
+        .find(|f| f["function"] == "capture::report")
+        .unwrap_or_else(|| panic!("no frame is named capture::report: {functions:?}"));
+    assert_eq!(caller["module"], "capture");
+    let mut raw_names = 0;
+    for frame in frames {
+        let function = frame["function"].as_str().unwrap();
+        for part in ["::<", "#", "{{"] {
+            assert!(!function.contains(part), "{part} in {function}");
+        }
+        if let Some(raw) = frame.get("raw_function") {
+            assert_ne!(raw, function);
+            raw_names += 1;
+        }
+    }
+    assert!(raw_names > 0, "{functions:?}");
+}
+
 #[test]
 fn capture_error_names_a_dyn_error_from_its_debug_form() {
     let key = "0000000000000000000000000000000b";

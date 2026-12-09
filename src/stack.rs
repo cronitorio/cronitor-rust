@@ -80,7 +80,7 @@ fn parse(text: &str) -> Vec<RawFrame> {
         };
         if !name.is_empty() {
             frames.push(RawFrame {
-                function: strip_hash(name).to_string(),
+                function: name.to_string(),
                 file: None,
                 line: None,
             });
@@ -123,9 +123,10 @@ fn is_sdk_frame(function: &str) -> bool {
 fn select(mut frames: Vec<RawFrame>, panic: bool) -> Vec<RawFrame> {
     if panic {
         let machinery = |frame: &RawFrame| {
+            let function = strip_hash(&frame.function);
             PANIC_MACHINERY
                 .iter()
-                .any(|name| frame.function.starts_with(name) || frame.function.ends_with(name))
+                .any(|name| function.starts_with(name) || function.ends_with(name))
         };
         if let Some(last) = frames.iter().rposition(machinery) {
             frames.drain(..=last);
@@ -232,6 +233,59 @@ fn short_filename(path: &str) -> String {
     segments[start..].join("/")
 }
 
+/// A function name that is the same for every compiler version and does not
+/// change with edits elsewhere in the code. Cronitor hashes it into the
+/// group of an error.
+///
+/// - `::h0123456789abcdef` is removed, and so are generic arguments;
+/// - `{closure#3}` and the `{{closure}}` of legacy symbol names are both
+///   `{closure}`;
+/// - a method is `myapp::Worker::run`, which current compilers print as
+///   `<myapp::Worker>::run` and legacy symbol names as
+///   `myapp::jobs::<impl myapp::Worker>::run`.
+fn normalize(raw: &str) -> String {
+    let name = unnumbered(&without_generics(strip_hash(raw)));
+    let Some(open) = name.find('<') else {
+        return name;
+    };
+    let close = open + closing_bracket(&name[open..]);
+    let inner = &name[open + 1..close];
+    let (owner, legacy) = match inner.strip_prefix("impl ") {
+        Some(owner) => (owner, true),
+        None => (inner, false),
+    };
+    let rest = name.get(close + 1..).unwrap_or_default();
+    if (open == 0 || legacy) && rest.starts_with("::") && owner.split("::").all(is_name) {
+        return format!("{owner}{rest}");
+    }
+    name
+}
+
+/// `name` with `{closure#3}` and `{{closure}}` written as `{closure}`.
+fn unnumbered(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut rest = name;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let label = rest[open..].trim_start_matches('{');
+        let Some(close) = label.find('}') else {
+            rest = &rest[open..];
+            break;
+        };
+        out.push('{');
+        out.push_str(label[..close].split('#').next().unwrap_or_default());
+        out.push('}');
+        rest = label[close..].trim_start_matches('}');
+    }
+    out.push_str(rest);
+    out
+}
+
+/// True for one segment of a path, such as `myapp` or `Worker`.
+fn is_name(segment: &str) -> bool {
+    !segment.is_empty() && segment.chars().all(|c| c.is_alphanumeric() || c == '_')
+}
+
 /// `name` without generic arguments: `a::f::<T>` and `f<T>` become `a::f`
 /// and `f`. The types of `<T as Trait>::f` and `<T>::f` stay, without their
 /// own arguments.
@@ -287,15 +341,14 @@ fn opens_a_type(before: &str, inner: &str) -> bool {
     }
 }
 
-/// The module path of a function: `myapp::jobs` for `myapp::jobs::run`, and
-/// for `<myapp::jobs::Worker as myapp::Task>::step` the path of the type,
-/// or of the trait when the type has none. `None` for a name that is not a
-/// Rust path, such as the C `main`.
-fn module_of(function: &str) -> Option<String> {
-    let name = without_generics(function);
+/// The module path of a normalized function name: `myapp::jobs` for
+/// `myapp::jobs::run`, and for `<myapp::jobs::Worker as myapp::Task>::step`
+/// the path of the type, or of the trait when the type has none. `None` for
+/// a name that is not a Rust path, such as the C `main`.
+fn module_of(name: &str) -> Option<String> {
     let (path, implemented) = match name.find('<') {
         Some(open) => (&name[..open], &name[open..]),
-        None => (name.as_str(), ""),
+        None => (name, ""),
     };
     if implemented.is_empty() {
         return parent(path);
@@ -327,10 +380,8 @@ fn parent(path: &str) -> Option<String> {
         segments.pop();
     }
     segments.pop()?;
-    let is_name = |segment: &&str| {
-        !segment.is_empty() && segment.chars().all(|c| c.is_alphanumeric() || c == '_')
-    };
-    (!segments.is_empty() && segments.iter().all(is_name)).then(|| segments.join("::"))
+    (!segments.is_empty() && segments.iter().all(|segment| is_name(segment)))
+        .then(|| segments.join("::"))
 }
 
 fn frame_json(
@@ -339,12 +390,19 @@ fn frame_json(
     sources: &mut HashMap<String, Option<Vec<String>>>,
 ) -> Value {
     let mut out = Map::new();
+    let function = normalize(&frame.function);
     out.insert(
         "function".into(),
-        json!(truncate(&frame.function, MAX_LINE_LENGTH)),
+        json!(truncate(&function, MAX_LINE_LENGTH)),
     );
+    if function != frame.function {
+        out.insert(
+            "raw_function".into(),
+            json!(truncate(&frame.function, MAX_LINE_LENGTH)),
+        );
+    }
     // Cronitor groups by `module` when a frame has one, and by `filename` otherwise.
-    if let Some(module) = module_of(&frame.function) {
+    if let Some(module) = module_of(&function) {
         out.insert("module".into(), json!(truncate(&module, MAX_MODULE_LENGTH)));
     }
     out.insert(
@@ -444,7 +502,7 @@ mod tests {
         assert_eq!(
             frames[7],
             RawFrame {
-                function: "myapp::jobs::import::{{closure}}".into(),
+                function: "myapp::jobs::import::{{closure}}::h0123456789abcdef".into(),
                 file: Some("./src/jobs.rs".into()),
                 line: Some(12),
             }
@@ -482,7 +540,7 @@ mod tests {
                 "std::panicking::catch_unwind::do_call::<myapp::main::{closure#0}, ()>",
                 "serde_json::de::from_str",
                 "myapp::jobs::parse",
-                "myapp::jobs::import::{{closure}}",
+                "myapp::jobs::import::{{closure}}::h0123456789abcdef",
                 "core::option::unwrap_failed",
             ]
         );
@@ -595,6 +653,109 @@ mod tests {
     }
 
     #[test]
+    fn frame_json_has_the_raw_function_when_it_differs() {
+        let mut sources = HashMap::new();
+        let frame = |function: &str| RawFrame {
+            function: function.into(),
+            file: None,
+            line: None,
+        };
+        assert_eq!(
+            frame_json(&frame("myapp::main::{closure#3}"), None, &mut sources),
+            json!({
+                "function": "myapp::main::{closure}",
+                "raw_function": "myapp::main::{closure#3}",
+                "module": "myapp",
+                "in_app": true,
+            })
+        );
+        assert_eq!(
+            frame_json(&frame("myapp::main::{{closure}}"), None, &mut sources)["function"],
+            "myapp::main::{closure}"
+        );
+        let plain = frame_json(&frame("myapp::main"), None, &mut sources);
+        assert!(plain.get("raw_function").is_none(), "{plain}");
+    }
+
+    #[test]
+    fn function_names_do_not_depend_on_the_compiler_or_on_closure_numbers() {
+        for (raw, function) in [
+            // the same closure as Rust 1.75 and as current compilers name it
+            ("myapp::main::{{closure}}", "myapp::main::{closure}"),
+            ("myapp::main::{closure#0}", "myapp::main::{closure}"),
+            ("myapp::main::{closure#1}::{closure#0}", "myapp::main::{closure}::{closure}"),
+            (
+                "myapp::jobs::import::{{closure}}::h0123456789abcdef",
+                "myapp::jobs::import::{closure}",
+            ),
+            // the same method, likewise
+            ("myapp::jobs::Worker::run::{{closure}}", "myapp::jobs::Worker::run::{closure}"),
+            ("<myapp::jobs::Worker>::run::{closure#0}", "myapp::jobs::Worker::run::{closure}"),
+            (
+                "cronitor::job::<impl cronitor::client::Client>::job_with",
+                "cronitor::client::Client::job_with",
+            ),
+            (
+                "<cronitor::client::Client>::job_with::<u32, alloc::string::String, myapp::main::{closure#1}>",
+                "cronitor::client::Client::job_with",
+            ),
+            (
+                "<myapp::jobs::Worker as myapp::jobs::Task>::step",
+                "<myapp::jobs::Worker as myapp::jobs::Task>::step",
+            ),
+            (
+                "<alloc::vec::Vec<T,A> as core::ops::index::Index<I>>::index",
+                "<alloc::vec::Vec as core::ops::index::Index>::index",
+            ),
+            (
+                "<alloc::vec::Vec<u32> as core::ops::index::Index<usize>>::index",
+                "<alloc::vec::Vec as core::ops::index::Index>::index",
+            ),
+            // generic arguments
+            ("myapp::report::<cronitor::client::Client>", "myapp::report"),
+            ("std::rt::lang_start::<()>::{closure#0}", "std::rt::lang_start::{closure}"),
+            (
+                "std::panicking::catch_unwind::do_call::<myapp::main::{closure#0}, ()>",
+                "std::panicking::catch_unwind::do_call",
+            ),
+            (
+                "<fn() -> core::result::Result<u32, alloc::string::String> as core::ops::function::FnOnce<()>>::call_once",
+                "<fn() -> core::result::Result as core::ops::function::FnOnce>::call_once",
+            ),
+            (
+                "<&dyn core::ops::function::Fn<(), Output = i32> + core::marker::Sync as core::ops::function::FnOnce<()>>::call_once",
+                "<&dyn core::ops::function::Fn + core::marker::Sync as core::ops::function::FnOnce>::call_once",
+            ),
+            (
+                "core::slice::index::<impl core::ops::index::Index<I> for [T]>::index",
+                "core::slice::index::<impl core::ops::index::Index for [T]>::index",
+            ),
+            ("<[u8]>::len", "<[u8]>::len"),
+            (
+                "core::ops::function::FnOnce::call_once{{vtable.shim}}",
+                "core::ops::function::FnOnce::call_once{vtable.shim}",
+            ),
+            // the short names of a build with line tables only
+            (
+                "job<u32, alloc::string::String, fn() -> core::result::Result<u32, alloc::string::String>>",
+                "job",
+            ),
+            ("{closure#0}<myapp::ImportError>", "{closure}"),
+            (
+                "guarded<cronitor::capture::{impl#5}::capture_error::{closure_env#0}<myapp::ImportError>>",
+                "guarded",
+            ),
+            ("myapp::jobs::run", "myapp::jobs::run"),
+            ("main", "main"),
+            ("<unknown>", "<unknown>"),
+            ("myapp::cut_off::<alloc::vec::Vec<u8", "myapp::cut_off"),
+            ("", ""),
+        ] {
+            assert_eq!(normalize(raw), function, "{raw}");
+        }
+    }
+
+    #[test]
     fn the_module_is_the_path_of_the_function_or_of_its_type() {
         for (function, module) in [
             ("myapp::jobs::run", Some("myapp::jobs")),
@@ -604,11 +765,11 @@ mod tests {
             ("myapp::report::<cronitor::client::Client>", Some("myapp")),
             ("std::rt::lang_start::<()>::{closure#0}", Some("std::rt")),
             ("<myapp::jobs::Worker as myapp::Task>::step", Some("myapp::jobs")),
-            ("<myapp::jobs::Worker>::run::{closure#0}", Some("myapp::jobs")),
+            ("<myapp::jobs::Worker>::run::{closure#0}", Some("myapp::jobs::Worker")),
             ("myapp::jobs::Worker::run::{{closure}}", Some("myapp::jobs::Worker")),
             (
                 "cronitor::job::<impl cronitor::client::Client>::job_with",
-                Some("cronitor::client"),
+                Some("cronitor::client::Client"),
             ),
             (
                 "<alloc::vec::Vec<u32> as core::ops::index::Index<usize>>::index",
@@ -642,7 +803,8 @@ mod tests {
             ("<unknown>", None),
             ("", None),
         ] {
-            assert_eq!(module_of(function).as_deref(), module, "{function}");
+            let module_of = module_of(&normalize(function));
+            assert_eq!(module_of.as_deref(), module, "{function}");
         }
     }
 
