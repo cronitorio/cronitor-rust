@@ -4,6 +4,7 @@ use serde_json::{Map, Value};
 
 use crate::api::missing_api_key;
 use crate::http::Response;
+use crate::util::Secret;
 use crate::{Client, Error, Result};
 
 /// The API returns at most this many rows in a page, whatever `pageSize` asks for.
@@ -198,7 +199,7 @@ impl ErrorEventsOptions {
 pub struct ErrorApp {
     client: Client,
     key: String,
-    api_key: Option<String>,
+    api_key: Option<Secret>,
     data: Option<Value>,
 }
 
@@ -210,7 +211,7 @@ pub struct ErrorApp {
 pub struct ErrorGroup {
     client: Client,
     key: String,
-    api_key: Option<String>,
+    api_key: Option<Secret>,
     data: Option<Value>,
 }
 
@@ -383,7 +384,7 @@ impl ErrorApp {
 
     /// Use this API key for this app's calls instead of the client's.
     pub fn with_api_key(mut self, api_key: impl Into<String>) -> Self {
-        self.api_key = Some(api_key.into());
+        self.api_key = Some(Secret::new(api_key));
         self
     }
 
@@ -434,7 +435,7 @@ impl ErrorGroup {
 
     /// Use this API key for this group's calls instead of the client's.
     pub fn with_api_key(mut self, api_key: impl Into<String>) -> Self {
-        self.api_key = Some(api_key.into());
+        self.api_key = Some(Secret::new(api_key));
         self
     }
 

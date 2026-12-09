@@ -59,6 +59,14 @@ old group stops receiving events and can be resolved.
 
 ### Fixed
 
+- The API key is no longer printed by the SDK's own types. `Error::Http`, which a failed
+  ping returns, printed the request URL in its `Display` and `Debug` forms, and the URL of
+  a ping holds the API key; it now prints the scheme, host and port and what went wrong
+  (`HTTP error: https://cronitor.link: Connection Failed: ...`), and it no longer has a
+  `source()`, because the wrapped `ureq::Error` prints the URL too. The `Debug` forms of
+  `Config`, `Client`, `Monitor`, `ErrorApp` and `ErrorGroup` print `"[redacted]"` for an
+  API key or ingest key. If you logged one of these with 3.0.0 or earlier, the key is in
+  that log.
 - A job that caught a panic itself and then failed with another panic passed on by
   `std::panic::resume_unwind` (the panic of a joined thread or task) sent the second
   panic's message with the first panic's stack. The recorded stack is now used only for

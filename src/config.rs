@@ -1,6 +1,8 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::util::Secret;
+
 /// Default timeout for Monitor API calls, in seconds.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -30,14 +32,16 @@ pub const DEFAULT_INGEST_TIMEOUT: Duration = Duration::from_secs(5);
 /// `in_app_exclude` have no environment variable.
 ///
 /// Settings can also be set in code with the builder-style methods.
+///
+/// The `Debug` form prints `"[redacted]"` for a key that is set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
-    api_key: Option<String>,
+    api_key: Option<Secret>,
     api_version: Option<String>,
     environment: Option<String>,
     timeout: Duration,
     config_path: Option<PathBuf>,
-    ingest_key: Option<String>,
+    ingest_key: Option<Secret>,
     ingest_url: String,
     ingest_timeout: Duration,
     release: Option<String>,
@@ -84,12 +88,12 @@ impl Config {
             .map(Duration::from_secs)
             .unwrap_or(DEFAULT_TIMEOUT);
         Self {
-            api_key: env_var("CRONITOR_API_KEY"),
+            api_key: env_var("CRONITOR_API_KEY").map(Secret::new),
             api_version: env_var("CRONITOR_API_VERSION"),
             environment: env_var("CRONITOR_ENVIRONMENT"),
             timeout,
             config_path: env_var("CRONITOR_CONFIG").map(PathBuf::from),
-            ingest_key: env_var("CRONITOR_INGEST_KEY"),
+            ingest_key: env_var("CRONITOR_INGEST_KEY").map(Secret::new),
             ingest_url: normalize_ingest_url(&env_var("CRONITOR_INGEST_URL").unwrap_or_default()),
             ingest_timeout: env_var("CRONITOR_INGEST_TIMEOUT")
                 .and_then(|s| s.trim().parse::<f64>().ok())
@@ -104,7 +108,7 @@ impl Config {
 
     /// Set the API key used to authenticate pings and Monitor API calls.
     pub fn with_api_key(mut self, api_key: impl Into<String>) -> Self {
-        self.api_key = Some(api_key.into());
+        self.api_key = Some(Secret::new(api_key));
         self
     }
 
@@ -135,7 +139,7 @@ impl Config {
     /// Set the ingest key of an Error App. Errors and messages are captured
     /// only when it is set. It is a bare key, not a URL or a DSN.
     pub fn with_ingest_key(mut self, ingest_key: impl Into<String>) -> Self {
-        self.ingest_key = Some(ingest_key.into());
+        self.ingest_key = Some(Secret::new(ingest_key));
         self
     }
 

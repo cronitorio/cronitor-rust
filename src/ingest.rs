@@ -18,6 +18,7 @@ use flate2::Compression;
 use serde_json::{json, Map, Value};
 
 use crate::http::describe_transport;
+use crate::util::Secret;
 use crate::Config;
 
 pub(crate) const SDK_NAME: &str = "cronitor-rust";
@@ -32,9 +33,10 @@ const MAX_QUEUE_SIZE: usize = 1000;
 /// Where and how one client sends its envelopes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Credentials {
-    pub ingest_key: String,
+    pub ingest_key: Secret,
     pub url: String,
-    pub dsn: String,
+    /// Holds the ingest key too.
+    pub dsn: Secret,
 }
 
 impl Credentials {
@@ -66,9 +68,9 @@ impl Credentials {
             format!("/{path}")
         };
         Some(Self {
-            ingest_key: key.to_string(),
+            ingest_key: Secret::new(key),
             url: format!("{scheme}://{host}{prefix}/e"),
-            dsn: format!("{scheme}://{key}@{host}{prefix}/1"),
+            dsn: Secret::new(format!("{scheme}://{key}@{host}{prefix}/1")),
         })
     }
 }
@@ -531,11 +533,11 @@ mod tests {
     fn credentials_build_the_envelope_url_and_dsn() {
         let c = Credentials::new(KEY, "https://cronitor.link").unwrap();
         assert_eq!(c.url, "https://cronitor.link/e");
-        assert_eq!(c.dsn, format!("https://{KEY}@cronitor.link/1"));
+        assert_eq!(&*c.dsn, format!("https://{KEY}@cronitor.link/1"));
 
         let c = Credentials::new(KEY, "http://127.0.0.1:9000/proxy/x").unwrap();
         assert_eq!(c.url, "http://127.0.0.1:9000/proxy/x/e");
-        assert_eq!(c.dsn, format!("http://{KEY}@127.0.0.1:9000/proxy/x/1"));
+        assert_eq!(&*c.dsn, format!("http://{KEY}@127.0.0.1:9000/proxy/x/1"));
 
         let c = Credentials::new(KEY, "https://[::1]:8443").unwrap();
         assert_eq!(c.url, "https://[::1]:8443/e");
