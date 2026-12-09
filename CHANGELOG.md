@@ -34,6 +34,10 @@ old group stops receiving events and can be resolved.
 - The SDK's own frames are removed by their source file as well as by their name, so the
   inlined `capture_error<...>` and `job_with<...>` frames of an optimized build no longer
   appear in the stack.
+- A stack with no in-app frame is not sent. A binary built with `strip = true` has no
+  function names, and its events carried a stack of `<unknown>` and C library frames that
+  put every error of the program into one group. Such an event now has no `stacktrace`,
+  and Cronitor groups it by its type and message.
 
 ### Added
 

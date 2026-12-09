@@ -254,8 +254,20 @@ pub(crate) fn frames(backtrace: &Backtrace, panic: bool, rules: &Rules) -> Vec<V
     if backtrace.status() != BacktraceStatus::Captured {
         return Vec::new();
     }
+    frames_json(&backtrace.to_string(), panic, rules)
+}
+
+/// The event JSON for the text of a `Backtrace`.
+fn frames_json(text: &str, panic: bool, rules: &Rules) -> Vec<Value> {
+    let frames = select(resolve(text, rules), panic);
+    // A stack with no frame of the application (a stripped binary, or a job
+    // the compiler folded into the SDK) says where the runtime was, not where
+    // the error is. Without it the server groups by type and message.
+    if !frames.iter().any(|frame| frame.in_app) {
+        return Vec::new();
+    }
     let mut sources = HashMap::new();
-    select(resolve(&backtrace.to_string(), rules), panic)
+    frames
         .iter()
         .map(|frame| frame_json(frame, &mut sources))
         .collect()
@@ -1068,6 +1080,26 @@ mod tests {
 
         let legacy = include_str!("../tests/fixtures/backtraces/release_job_panic_rust_1_75.txt");
         assert_eq!(in_app_frames(legacy, true), ["probeapp::main"]);
+    }
+
+    #[test]
+    fn a_stack_without_a_frame_of_the_application_is_not_sent() {
+        // `strip = true`: only two frames of the C library have a name
+        let stripped = include_str!("../tests/fixtures/backtraces/stripped_job_panic.txt");
+        assert_eq!(select(resolve(stripped, &rules()), true).len(), 2);
+        assert_eq!(frames_json(stripped, true, &rules()), Vec::<Value>::new());
+
+        let tokio = include_str!("../tests/fixtures/backtraces/release_tokio_job_panic.txt");
+        assert_eq!(frames_json(tokio, true, &rules()), Vec::<Value>::new());
+
+        let capture = include_str!("../tests/fixtures/backtraces/release_capture.txt");
+        let sent = frames_json(capture, false, &rules());
+        let in_app: Vec<&str> = sent
+            .iter()
+            .filter(|frame| frame["in_app"] == true)
+            .filter_map(|frame| frame["function"].as_str())
+            .collect();
+        assert_eq!(in_app, ["probeapp::main"]);
     }
 
     #[test]
