@@ -43,7 +43,9 @@ old group stops receiving events and can be resolved.
 
 - `Config::with_in_app_include` and `Config::with_in_app_exclude` take module path
   prefixes (`"mylib"`, `"myapp::generated"`) whose frames are, or are not, the
-  application's, whatever the default rule says. Include wins over exclude.
+  application's, whatever the default rule says. Include wins over exclude. In a build
+  with `debug = "line-tables-only"`, where function names have no module path, an include
+  entry for a whole crate matches by the crate's directory in the cargo registry.
 
 ## [3.0.0] - 2026-12-05
 

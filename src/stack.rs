@@ -134,6 +134,15 @@ impl Rules {
         path.starts_with(&self.sdk_sources) || in_sdk_package(&path)
     }
 
+    /// True when `in_app_include` names the whole crate that the source file
+    /// `path` belongs to. A build with `debug = "line-tables-only"` names
+    /// its functions `run`, not `mylib::jobs::run`, so there the file is all
+    /// that tells the crate.
+    fn includes_package(&self, path: Option<&str>) -> bool {
+        path.and_then(package_of)
+            .is_some_and(|package| self.include.contains(&package))
+    }
+
     /// True for a frame of the application. `function` is a normalized name.
     ///
     /// `in_app_include` wins, then `in_app_exclude`. A file of the toolchain,
@@ -144,7 +153,7 @@ impl Rules {
     /// file: the inlined functions of a build with line tables only are
     /// named `run`, not `myapp::jobs::run`.
     fn in_app(&self, function: &str, path: Option<&str>) -> bool {
-        if listed(&self.include, function) {
+        if listed(&self.include, function) || self.includes_package(path) {
             return true;
         }
         if listed(&self.exclude, function) || path.is_some_and(is_library_path) {
@@ -198,6 +207,29 @@ fn cargo_directory<'a>(path: &'a str, parent: &str) -> Option<(&'a str, &'a str)
     let (directory, inside) = rest.split_once('/')?;
     let (_, hash) = directory.rsplit_once('-')?;
     (hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit())).then_some((directory, inside))
+}
+
+/// The crate name of a source file in the cargo registry
+/// (`.../my-lib-1.0.0/src/lib.rs` is `my_lib`) or the repository name of a
+/// git dependency.
+fn package_of(path: &str) -> Option<String> {
+    let path = path.replace('\\', "/");
+    if let Some((_, inside)) = cargo_directory(&path, "/registry/src/") {
+        let (directory, _) = inside.split_once('/')?;
+        let version = directory.match_indices('-').find(|(at, _)| {
+            let mut numbers = directory[at + 1..].splitn(3, '.');
+            let number = |part: Option<&str>| {
+                part.is_some_and(|part| {
+                    !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())
+                })
+            };
+            number(numbers.next()) && number(numbers.next()) && numbers.next().is_some()
+        })?;
+        return Some(directory[..version.0].replace('-', "_"));
+    }
+    let (directory, _) = cargo_directory(&path, "/git/checkouts/")?;
+    let (name, _) = directory.rsplit_once('-')?;
+    Some(name.replace('-', "_"))
 }
 
 /// True for a file under `cronitor-sdk-<version>/src/`, where the cargo
@@ -900,6 +932,11 @@ mod tests {
             ("tokio::runtime_metrics::get", None, false),
             ("tokio::task::spawn", None, false),
             ("my_lib::run", Some(registry), true),
+            // `debug = "line-tables-only"`: the names have no path
+            ("run", Some(registry), true),
+            ("{closure#0}", Some(registry), true),
+            ("run", Some("/home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f/my-lib2-1.0.0/src/lib.rs"), false),
+            ("run", Some("/home/dev/.cargo/git/checkouts/my-lib-0a1b2c3d4e5f6a7b/1c2d3e4/src/lib.rs"), true),
             ("std::rt::lang_start::<()>", None, true),
             ("std::rtx::f", None, false),
             ("myapp::vendored::parse", Some("./src/vendored.rs"), false),
@@ -915,6 +952,25 @@ mod tests {
             let frame = Frame::new(raw(function, file), &rules);
             assert_eq!(frame.in_app, expected, "{function}");
         }
+    }
+
+    #[test]
+    fn a_package_is_named_by_its_directory_in_the_registry() {
+        let registry = "/home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f";
+        for (directory, package) in [
+            ("my-lib-1.0.0", "my_lib"),
+            ("sha-1-0.10.1", "sha_1"),
+            ("mylib-2.0.0-beta.1", "mylib"),
+            ("base64-0.22.1", "base64"),
+        ] {
+            let path = format!("{registry}/{directory}/src/lib.rs");
+            assert_eq!(package_of(&path).as_deref(), Some(package), "{directory}");
+        }
+        assert_eq!(package_of("/home/dev/myapp/src/main.rs"), None);
+        assert_eq!(
+            package_of(&format!("{registry}/noversion/src/lib.rs")),
+            None
+        );
     }
 
     #[test]

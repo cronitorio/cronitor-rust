@@ -187,6 +187,8 @@ let config = Config::from_env()
 let client = Client::new(config);
 ```
 
+A build with `debug = "line-tables-only"` names functions without their module path. There an entry for a whole crate (`"mylib"`) still includes the crate when it comes from the cargo registry or from git, because its files are in a directory of that name; an entry for a module (`"myapp::generated"`) matches nothing.
+
 Stack frames need debug information: build with `debug = true` or `debug = "line-tables-only"` in your release profile to get file names and line numbers.
 
 Queued events are sent by a background thread that does not outlive the process. Call `client.flush(Duration::from_secs(2))` before the process exits, for example at the end of `main` or of a serverless handler. It returns `true` when every queued event was sent in time.

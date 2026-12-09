@@ -186,6 +186,13 @@ impl Config {
     /// among others). A build without debug information has no file names,
     /// so there every other dependency counts as the application: list
     /// those with [`Config::with_in_app_exclude`].
+    ///
+    /// A build with `debug = "line-tables-only"` names its functions
+    /// without their module path (`run`, not `mylib::jobs::run`). There an
+    /// entry that names a whole crate (`"mylib"`) matches the frames whose
+    /// source file is in that crate's directory of the cargo registry, or
+    /// in a git dependency's repository of that name; an entry for a module
+    /// matches nothing.
     pub fn with_in_app_include<I, S>(mut self, prefixes: I) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -199,6 +206,11 @@ impl Config {
     /// application's. Each entry is a module path prefix such as
     /// `"sqlx"` or `"myapp::generated"`. [`Config::with_in_app_include`]
     /// wins when both match.
+    ///
+    /// A build with `debug = "line-tables-only"` names its functions
+    /// without their module path, so there an entry cannot take a module of
+    /// the application out. Dependencies from the cargo registry and from
+    /// git are not in-app in such a build whatever is listed.
     pub fn with_in_app_exclude<I, S>(mut self, prefixes: I) -> Self
     where
         I: IntoIterator<Item = S>,
