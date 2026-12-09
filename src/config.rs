@@ -26,7 +26,8 @@ pub const DEFAULT_INGEST_TIMEOUT: Duration = Duration::from_secs(5);
 /// | `ingest_timeout` | `CRONITOR_INGEST_TIMEOUT` (seconds, default 5) |
 /// | `release`     | `CRONITOR_RELEASE`     |
 ///
-/// `capture_exceptions` (default `true`) has no environment variable.
+/// `capture_exceptions` (default `true`), `in_app_include` and
+/// `in_app_exclude` have no environment variable.
 ///
 /// Settings can also be set in code with the builder-style methods.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,6 +42,8 @@ pub struct Config {
     ingest_timeout: Duration,
     release: Option<String>,
     capture_exceptions: bool,
+    in_app_include: Vec<String>,
+    in_app_exclude: Vec<String>,
 }
 
 impl Default for Config {
@@ -64,6 +67,8 @@ impl Config {
             ingest_timeout: DEFAULT_INGEST_TIMEOUT,
             release: None,
             capture_exceptions: true,
+            in_app_include: Vec::new(),
+            in_app_exclude: Vec::new(),
         }
     }
 
@@ -92,6 +97,8 @@ impl Config {
                 .unwrap_or(DEFAULT_INGEST_TIMEOUT),
             release: env_var("CRONITOR_RELEASE"),
             capture_exceptions: true,
+            in_app_include: Vec::new(),
+            in_app_exclude: Vec::new(),
         }
     }
 
@@ -166,6 +173,41 @@ impl Config {
         self
     }
 
+    /// Mark the stack frames of these crates or modules as the
+    /// application's ("in-app"), whatever the default rule says. Each entry
+    /// is a module path prefix such as `"mylib"` or `"mylib::jobs"`.
+    ///
+    /// Cronitor groups an error by its in-app frames and shows the newest of
+    /// them as where the error happened. By default a frame is in-app unless
+    /// its source file belongs to the Rust toolchain, the cargo registry or
+    /// a git dependency, or its crate is the standard library or a common
+    /// runtime or framework crate (`tokio`, `futures`, `hyper`, `tower`,
+    /// `axum`, `actix`, `rayon`, `serde`, `tracing` and their families,
+    /// among others). A build without debug information has no file names,
+    /// so there every other dependency counts as the application: list
+    /// those with [`Config::with_in_app_exclude`].
+    pub fn with_in_app_include<I, S>(mut self, prefixes: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.in_app_include = prefixes.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Mark the stack frames of these crates or modules as not the
+    /// application's. Each entry is a module path prefix such as
+    /// `"sqlx"` or `"myapp::generated"`. [`Config::with_in_app_include`]
+    /// wins when both match.
+    pub fn with_in_app_exclude<I, S>(mut self, prefixes: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.in_app_exclude = prefixes.into_iter().map(Into::into).collect();
+        self
+    }
+
     /// The configured API key, if any.
     pub fn api_key(&self) -> Option<&str> {
         self.api_key.as_deref()
@@ -215,6 +257,16 @@ impl Config {
     /// Whether failed jobs are captured by default.
     pub fn capture_exceptions(&self) -> bool {
         self.capture_exceptions
+    }
+
+    /// The module path prefixes set with [`Config::with_in_app_include`].
+    pub fn in_app_include(&self) -> &[String] {
+        &self.in_app_include
+    }
+
+    /// The module path prefixes set with [`Config::with_in_app_exclude`].
+    pub fn in_app_exclude(&self) -> &[String] {
+        &self.in_app_exclude
     }
 }
 

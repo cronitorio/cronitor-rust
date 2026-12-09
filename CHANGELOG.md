@@ -24,6 +24,22 @@ old group stops receiving events and can be resolved.
   changed with the compiler version, with a closure added earlier in the same function and
   with a changed type argument. The name as the compiler wrote it is sent as
   `raw_function` when it differs.
+- `in_app` is decided by the source file and then by the crate. Frames from the Rust
+  toolchain, the cargo registry and git dependencies are not in-app, nor are the standard
+  library and a default list of runtime and framework crates (`tokio`, `futures`, `hyper`,
+  `tower`, `axum`, `actix`, `rayon`, `serde`, `tracing` and their families, among others).
+  In 3.0.0 a release build without debug information had every dependency in-app, and a
+  release build with `debug = "line-tables-only"` had most application frames not in-app,
+  because inlined functions have names without a path there.
+- The SDK's own frames are removed by their source file as well as by their name, so the
+  inlined `capture_error<...>` and `job_with<...>` frames of an optimized build no longer
+  appear in the stack.
+
+### Added
+
+- `Config::with_in_app_include` and `Config::with_in_app_exclude` take module path
+  prefixes (`"mylib"`, `"myapp::generated"`) whose frames are, or are not, the
+  application's, whatever the default rule says. Include wins over exclude.
 
 ## [3.0.0] - 2026-12-05
 

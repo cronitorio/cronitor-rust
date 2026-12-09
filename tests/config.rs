@@ -15,6 +15,19 @@ fn config_new_has_spec_defaults() {
     assert_eq!(config.ingest_timeout(), Duration::from_secs(5));
     assert_eq!(config.release(), None);
     assert!(config.capture_exceptions());
+    assert!(config.in_app_include().is_empty());
+    assert!(config.in_app_exclude().is_empty());
+}
+
+#[test]
+fn config_builders_set_the_in_app_prefixes() {
+    let config = Config::new()
+        .with_in_app_include(["mylib", "other::jobs"])
+        .with_in_app_exclude(vec![String::from("sqlx")]);
+    assert_eq!(config.in_app_include(), ["mylib", "other::jobs"]);
+    assert_eq!(config.in_app_exclude(), ["sqlx"]);
+    let config = config.with_in_app_include(Vec::<String>::new());
+    assert!(config.in_app_include().is_empty());
 }
 
 #[test]

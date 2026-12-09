@@ -365,7 +365,8 @@ impl Client {
         if !self.transport.ready() {
             return None;
         }
-        let frames = stack::frames(&Backtrace::force_capture(), false);
+        let rules = stack::Rules::new(&self.config);
+        let frames = stack::frames(&Backtrace::force_capture(), false, &rules);
         let (module, name) = type_of(error);
         let text = display_text(error);
         let mut values = vec![exception_value(
@@ -412,6 +413,7 @@ impl Client {
             if !self.transport.configured() || captured_in_job(text) || !self.transport.ready() {
                 return None;
             }
+            let rules = stack::Rules::new(&self.config);
             let (module, name, frames) = match failure {
                 Failure::Error(type_name) => {
                     let (module, name) = match unboxed(type_name) {
@@ -419,12 +421,12 @@ impl Client {
                         concrete => split_type_name(concrete),
                     };
                     let stack = Backtrace::force_capture();
-                    (module, name, stack::frames(&stack, false))
+                    (module, name, stack::frames(&stack, false, &rules))
                 }
                 Failure::Panic => {
                     let frames = match take_panic_stack() {
-                        Some(stack) => stack::frames(&stack, true),
-                        None => stack::frames(&Backtrace::force_capture(), false),
+                        Some(stack) => stack::frames(&stack, true, &rules),
+                        None => stack::frames(&Backtrace::force_capture(), false, &rules),
                     };
                     (None, "panic", frames)
                 }

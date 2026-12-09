@@ -176,6 +176,17 @@ monitor.capture_message("Import finished with warnings", CaptureOptions::new().l
 
 `capture_error` takes any `std::error::Error` (pass a boxed or `anyhow` error as `&*err`). Both methods return the event id, or `None` if nothing was queued (for example when no ingest key is configured). The level defaults to `Error` for errors and `Info` for messages. Events include the error's `source()` chain (at most 10, oldest cause first), stack frames with five lines of source context when the source file is readable, the hostname, release, and environment. Rust errors carry no stack trace, so the frames are those of the code that called `capture_error`. Local variables are never sent. `fingerprint` takes a list of strings for custom grouping (a one-element array for a single string); omit it to use Cronitor's default grouping.
 
+Cronitor groups an error by the frames that belong to your application ("in-app" frames) and shows the newest of them as the place of the error. A frame is in-app unless its source file belongs to the Rust toolchain, the cargo registry or a git dependency, or its crate is the standard library or a common runtime or framework crate (`tokio`, `futures`, `hyper`, `tower`, `axum`, `actix`, `rayon`, `serde`, `tracing` and their families, among others). To change that for a crate or a module, list module path prefixes:
+
+```rust
+use cronitor::{Client, Config};
+
+let config = Config::from_env()
+    .with_in_app_include(["mylib"])                       // a dependency that is your own code
+    .with_in_app_exclude(["sqlx", "myapp::generated"]);   // not yours, or not interesting
+let client = Client::new(config);
+```
+
 Stack frames need debug information: build with `debug = true` or `debug = "line-tables-only"` in your release profile to get file names and line numbers.
 
 Queued events are sent by a background thread that does not outlive the process. Call `client.flush(Duration::from_secs(2))` before the process exits, for example at the end of `main` or of a serverless handler. It returns `true` when every queued event was sent in time.
@@ -457,6 +468,8 @@ let client = Client::new(config);
 | `ingest_timeout` | `CRONITOR_INGEST_TIMEOUT` | 5 seconds (each ping and error event) |
 | `release`      | `CRONITOR_RELEASE`     | none                        |
 | `capture_exceptions` | none             | `true`                      |
+| `in_app_include` | none                 | empty                       |
+| `in_app_exclude` | none                 | empty                       |
 
 The ingest key is the bare key of an Error App, not a URL or a DSN. The ingest URL is the host for telemetry pings (sent to `{ingest_url}/p`) and error events (sent to `{ingest_url}/e`). A value without a scheme gets `https://`, and a path prefix is kept. An ingest timeout that is not a positive number of seconds gives the default.
 

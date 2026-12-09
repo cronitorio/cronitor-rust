@@ -478,6 +478,64 @@ fn frames_have_normalized_function_names_and_the_raw_name_beside_them() {
     assert!(raw_names > 0, "{functions:?}");
 }
 
+mod generated {
+    #[inline(never)]
+    pub fn report(client: &cronitor::Client) {
+        client
+            .capture_error(&super::DiskFull, cronitor::CaptureOptions::new())
+            .unwrap();
+    }
+}
+
+#[test]
+fn in_app_include_and_exclude_decide_which_frames_are_the_applications() {
+    let key = "0000000000000000000000000000000f";
+    let server = MockServer::start();
+    common::collect_envelopes(&server, "/e", 200);
+    let config = |key: &str| {
+        Config::new()
+            .with_ingest_key(key)
+            .with_ingest_url(server.base_url())
+    };
+    let in_app = |event: &Value, function: &str| -> Vec<bool> {
+        event["exception"]["values"][0]["stacktrace"]["frames"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["function"].as_str().unwrap().starts_with(function))
+            .map(|f| f["in_app"].as_bool().unwrap())
+            .collect()
+    };
+
+    let client = Client::new(config(key));
+    generated::report(&client);
+    assert!(client.flush(FLUSH));
+    let event = &common::events(key)[0];
+    assert_eq!(in_app(event, "capture::generated::report"), [true]);
+    let harness = in_app(event, "test::");
+    assert!(
+        !harness.is_empty() && !harness.contains(&true),
+        "{harness:?}"
+    );
+
+    let other = "00000000000000000000000000000010";
+    let client = Client::new(
+        config(other)
+            .with_in_app_include(["test"])
+            .with_in_app_exclude(["capture::generated"]),
+    );
+    generated::report(&client);
+    assert!(client.flush(FLUSH));
+    let event = &common::events(other)[0];
+    assert_eq!(in_app(event, "capture::generated::report"), [false]);
+    let harness = in_app(event, "test::");
+    assert!(
+        !harness.is_empty() && !harness.contains(&false),
+        "{harness:?}"
+    );
+    assert!(in_app(event, "capture::in_app_include_and_exclude").contains(&true));
+}
+
 #[test]
 fn capture_error_names_a_dyn_error_from_its_debug_form() {
     let key = "0000000000000000000000000000000b";

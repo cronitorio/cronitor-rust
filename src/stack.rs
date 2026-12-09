@@ -7,6 +7,7 @@ use std::fs;
 use serde_json::{json, Map, Value};
 
 use crate::util::truncate;
+use crate::Config;
 
 const MAX_FRAMES: usize = 100;
 const CONTEXT_LINES: usize = 5;
@@ -26,6 +27,63 @@ const PANIC_MACHINERY: [&str; 7] = [
     "std::panicking::rust_panic_with_hook",
 ];
 
+/// Crates whose frames are not the application's when nothing else says so:
+/// the standard library and common runtime, framework and utility crates.
+const LIBRARY_CRATES: [&str; 35] = [
+    "std",
+    "core",
+    "alloc",
+    "proc_macro",
+    "test",
+    "__rustc",
+    "backtrace",
+    "rustc_demangle",
+    "tokio",
+    "futures",
+    "async_std",
+    "async_task",
+    "async_executor",
+    "async_io",
+    "smol",
+    "mio",
+    "hyper",
+    "h2",
+    "tower",
+    "axum",
+    "actix",
+    "rayon",
+    "crossbeam",
+    "tonic",
+    "warp",
+    "rocket",
+    "reqwest",
+    "tracing",
+    "log",
+    "anyhow",
+    "eyre",
+    "thiserror",
+    "serde",
+    "parking_lot",
+    "once_cell",
+];
+
+/// The [`LIBRARY_CRATES`] that are families: `tokio_util`, `futures_core`,
+/// `actix_web` and so on are libraries too.
+const LIBRARY_CRATE_FAMILIES: [&str; 11] = [
+    "tokio",
+    "futures",
+    "hyper",
+    "tower",
+    "axum",
+    "actix",
+    "rayon",
+    "crossbeam",
+    "tracing",
+    "serde",
+    "parking_lot",
+];
+
+/// One frame as `Backtrace` prints it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct RawFrame {
     function: String,
@@ -33,19 +91,181 @@ struct RawFrame {
     line: Option<u64>,
 }
 
+/// What decides whether a frame is the application's ("in-app"), a
+/// library's or this crate's own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Rules {
+    include: Vec<String>,
+    exclude: Vec<String>,
+    /// The directory of this crate's source files, with `/` separators.
+    sdk_sources: String,
+    cwd: Option<String>,
+}
+
+impl Rules {
+    /// The rules of `config` for a process in the current working directory.
+    pub(crate) fn new(config: &Config) -> Self {
+        let prefixes = |list: &[String]| -> Vec<String> {
+            list.iter()
+                .map(|prefix| prefix.trim().trim_end_matches("::").replace('-', "_"))
+                .filter(|prefix| !prefix.is_empty())
+                .collect()
+        };
+        let cwd = std::env::current_dir().ok();
+        Self {
+            include: prefixes(config.in_app_include()),
+            exclude: prefixes(config.in_app_exclude()),
+            sdk_sources: concat!(env!("CARGO_MANIFEST_DIR"), "/src/").replace('\\', "/"),
+            cwd: cwd.and_then(|dir| dir.to_str().map(str::to_string)),
+        }
+    }
+
+    /// True for a frame of this crate, by its name or by its file. Inlined
+    /// functions of an optimized build have short names such as
+    /// `capture_error<myapp::Failed>`, so the name alone is not enough.
+    fn is_sdk(&self, raw: &str, path: Option<&str>) -> bool {
+        if raw.starts_with("cronitor::") || raw.starts_with("<cronitor::") {
+            return true;
+        }
+        let Some(path) = path else {
+            return false;
+        };
+        let path = path.replace('\\', "/");
+        path.starts_with(&self.sdk_sources) || in_sdk_package(&path)
+    }
+
+    /// True for a frame of the application. `function` is a normalized name.
+    ///
+    /// `in_app_include` wins, then `in_app_exclude`. A file of the toolchain,
+    /// of the cargo registry or of a git dependency is a library. After that
+    /// the crate decides: the standard library and the crates of
+    /// [`LIBRARY_CRATES`] are libraries, other crates are the application.
+    /// A name without a path is the application's when it has a Rust source
+    /// file: the inlined functions of a build with line tables only are
+    /// named `run`, not `myapp::jobs::run`.
+    fn in_app(&self, function: &str, path: Option<&str>) -> bool {
+        if listed(&self.include, function) {
+            return true;
+        }
+        if listed(&self.exclude, function) || path.is_some_and(is_library_path) {
+            return false;
+        }
+        match module_of(function) {
+            Some(module) => {
+                let krate = module.split("::").next().unwrap_or_default();
+                !is_library_crate(krate) && !function.contains(" as core::ops::function::")
+            }
+            None => path.is_some_and(|path| path.ends_with(".rs")),
+        }
+    }
+}
+
+/// True when `function` is in one of the module paths `prefixes`.
+fn listed(prefixes: &[String], function: &str) -> bool {
+    let path = function.trim_start_matches(['<', '&']);
+    let path = path.strip_prefix("dyn ").unwrap_or(path);
+    prefixes.iter().any(|prefix| {
+        path.strip_prefix(prefix.as_str())
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))
+    })
+}
+
+fn is_library_crate(krate: &str) -> bool {
+    LIBRARY_CRATES.contains(&krate)
+        || LIBRARY_CRATE_FAMILIES.iter().any(|family| {
+            krate
+                .strip_prefix(family)
+                .is_some_and(|rest| rest.starts_with('_'))
+        })
+}
+
+/// True for a source file of the toolchain, of the cargo registry or of a
+/// git dependency.
+fn is_library_path(path: &str) -> bool {
+    let path = path.replace('\\', "/");
+    path.starts_with("/rustc/")
+        || path.contains("/rustlib/src/rust/")
+        || cargo_directory(&path, "/registry/src/").is_some()
+        || cargo_directory(&path, "/git/checkouts/").is_some()
+}
+
+/// Split `path` after the directory that cargo names with a 16 digit hash:
+/// `index.crates.io-6f17d22bba15001f` under `registry/src/` and
+/// `mylib-0a1b2c3d4e5f6a7b` under `git/checkouts/`. Gives that directory
+/// and the path inside it.
+fn cargo_directory<'a>(path: &'a str, parent: &str) -> Option<(&'a str, &'a str)> {
+    let (_, rest) = path.split_once(parent)?;
+    let (directory, inside) = rest.split_once('/')?;
+    let (_, hash) = directory.rsplit_once('-')?;
+    (hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit())).then_some((directory, inside))
+}
+
+/// True for a file under `cronitor-sdk-<version>/src/`, where the cargo
+/// registry unpacks this crate, or under `cronitor-sdk/src/`.
+fn in_sdk_package(path: &str) -> bool {
+    path.match_indices("/cronitor-sdk").any(|(at, name)| {
+        let rest = &path[at + name.len()..];
+        let (suffix, inside) = rest.split_once('/').unwrap_or((rest, ""));
+        let version = suffix
+            .strip_prefix('-')
+            .is_some_and(|version| version.starts_with(|c: char| c.is_ascii_digit()));
+        (suffix.is_empty() || version) && inside.starts_with("src/")
+    })
+}
+
+/// One frame with what the event says about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Frame {
+    /// The function as `Backtrace` prints it.
+    raw: String,
+    /// The normalized function name.
+    function: String,
+    /// The absolute path of the source file.
+    path: Option<String>,
+    line: Option<u64>,
+    sdk: bool,
+    in_app: bool,
+}
+
+impl Frame {
+    fn new(raw: RawFrame, rules: &Rules) -> Self {
+        let function = normalize(&raw.function);
+        let path = raw
+            .file
+            .as_deref()
+            .map(|file| absolute_path(file, rules.cwd.as_deref()));
+        let sdk = rules.is_sdk(&raw.function, path.as_deref());
+        let in_app = !sdk && rules.in_app(&function, path.as_deref());
+        Self {
+            raw: raw.function,
+            function,
+            path,
+            line: raw.line,
+            sdk,
+            in_app,
+        }
+    }
+}
+
 /// The frames of `backtrace` as event JSON, oldest call first, without this
 /// crate's own frames. With `panic`, the frames between the panic and the
 /// panic hook are left out too.
-pub(crate) fn frames(backtrace: &Backtrace, panic: bool) -> Vec<Value> {
+pub(crate) fn frames(backtrace: &Backtrace, panic: bool, rules: &Rules) -> Vec<Value> {
     if backtrace.status() != BacktraceStatus::Captured {
         return Vec::new();
     }
-    let cwd = std::env::current_dir().ok();
-    let cwd = cwd.as_deref().and_then(|dir| dir.to_str());
     let mut sources = HashMap::new();
-    select(parse(&backtrace.to_string()), panic)
+    select(resolve(&backtrace.to_string(), rules), panic)
         .iter()
-        .map(|frame| frame_json(frame, cwd, &mut sources))
+        .map(|frame| frame_json(frame, &mut sources))
+        .collect()
+}
+
+/// The frames of the text of a `Backtrace`, newest call first.
+fn resolve(text: &str, rules: &Rules) -> Vec<Frame> {
+    parse(text)
+        .into_iter()
+        .map(|raw| Frame::new(raw, rules))
         .collect()
 }
 
@@ -115,15 +335,11 @@ fn strip_hash(name: &str) -> &str {
     }
 }
 
-fn is_sdk_frame(function: &str) -> bool {
-    function.starts_with("cronitor::") || function.starts_with("<cronitor::")
-}
-
 /// The frames to send, oldest call first. Very deep stacks keep both ends.
-fn select(mut frames: Vec<RawFrame>, panic: bool) -> Vec<RawFrame> {
+fn select(mut frames: Vec<Frame>, panic: bool) -> Vec<Frame> {
     if panic {
-        let machinery = |frame: &RawFrame| {
-            let function = strip_hash(&frame.function);
+        let machinery = |frame: &Frame| {
+            let function = strip_hash(&frame.raw);
             PANIC_MACHINERY
                 .iter()
                 .any(|name| function.starts_with(name) || function.ends_with(name))
@@ -136,48 +352,22 @@ fn select(mut frames: Vec<RawFrame>, panic: bool) -> Vec<RawFrame> {
     // frames such as `catch_unwind::<cronitor::..>` and `__rust_try` between them.
     let mut own = None;
     for (index, frame) in frames.iter().enumerate() {
-        let app = in_app(&frame.function, frame.file.as_deref());
-        if is_sdk_frame(&frame.function) || (!app && frame.function.contains("cronitor::")) {
+        if frame.sdk || (!frame.in_app && frame.raw.contains("cronitor::")) {
             own = Some(index);
-        } else if app {
+        } else if frame.in_app {
             break;
         }
     }
     if let Some(last) = own {
         frames.drain(..=last);
     }
-    frames.retain(|frame| !is_sdk_frame(&frame.function) && frame.function != "<unknown>");
+    frames.retain(|frame| !frame.sdk && frame.raw != "<unknown>");
     frames.reverse();
     if frames.len() > MAX_FRAMES {
         let half = MAX_FRAMES / 2;
         frames.drain(half..frames.len() - half);
     }
     frames
-}
-
-/// False for the standard library, for crates from the cargo registry and
-/// for symbols that are not Rust paths, such as the C `main`.
-fn in_app(function: &str, file: Option<&str>) -> bool {
-    if let Some(file) = file {
-        let file = file.replace('\\', "/");
-        let library = [
-            "/rustc/",
-            "/.cargo/registry/",
-            "/.cargo/git/",
-            "/rustlib/src/rust/",
-        ];
-        if library.iter().any(|part| file.contains(part)) {
-            return false;
-        }
-    }
-    let path = function
-        .trim_start_matches(['<', '&'])
-        .trim_start_matches("dyn ")
-        .trim_start_matches("mut ");
-    let std_path = ["std::", "core::", "alloc::", "__rustc::"];
-    function.contains("::")
-        && !std_path.iter().any(|prefix| path.starts_with(prefix))
-        && !function.contains(" as core::ops::function::")
 }
 
 /// The absolute form of a source path as `Backtrace` prints it: a file under
@@ -210,16 +400,14 @@ fn short_filename(path: &str) -> String {
     if let Some(library) = path.strip_prefix("/rustc/").and_then(after_first) {
         return library;
     }
-    if let Some((_, library)) = path.split_once("/lib/rustlib/src/rust/") {
+    if let Some((_, library)) = path.split_once("/rustlib/src/rust/") {
         return library.to_string();
     }
-    if let Some((_, rest)) = path.split_once("/registry/src/") {
-        if let Some(krate) = after_first(rest) {
-            return krate;
-        }
+    if let Some((_, krate)) = cargo_directory(&path, "/registry/src/") {
+        return krate.to_string();
     }
-    if let Some((_, checkout)) = path.split_once("/git/checkouts/") {
-        return checkout.to_string();
+    if let Some((checkout, inside)) = cargo_directory(&path, "/git/checkouts/") {
+        return format!("{checkout}/{inside}");
     }
     if !path.ends_with(".rs") {
         return path;
@@ -384,47 +572,38 @@ fn parent(path: &str) -> Option<String> {
         .then(|| segments.join("::"))
 }
 
-fn frame_json(
-    frame: &RawFrame,
-    cwd: Option<&str>,
-    sources: &mut HashMap<String, Option<Vec<String>>>,
-) -> Value {
+fn frame_json(frame: &Frame, sources: &mut HashMap<String, Option<Vec<String>>>) -> Value {
     let mut out = Map::new();
-    let function = normalize(&frame.function);
     out.insert(
         "function".into(),
-        json!(truncate(&function, MAX_LINE_LENGTH)),
+        json!(truncate(&frame.function, MAX_LINE_LENGTH)),
     );
-    if function != frame.function {
+    if frame.function != frame.raw {
         out.insert(
             "raw_function".into(),
-            json!(truncate(&frame.function, MAX_LINE_LENGTH)),
+            json!(truncate(&frame.raw, MAX_LINE_LENGTH)),
         );
     }
     // Cronitor groups by `module` when a frame has one, and by `filename` otherwise.
-    if let Some(module) = module_of(&function) {
+    if let Some(module) = module_of(&frame.function) {
         out.insert("module".into(), json!(truncate(&module, MAX_MODULE_LENGTH)));
     }
-    out.insert(
-        "in_app".into(),
-        json!(in_app(&frame.function, frame.file.as_deref())),
-    );
-    let Some(file) = frame.file.as_deref() else {
+    out.insert("in_app".into(), json!(frame.in_app));
+    let Some(path) = frame.path.as_deref() else {
         return Value::Object(out);
     };
-    let path = absolute_path(file, cwd);
     out.insert(
         "filename".into(),
-        json!(truncate(&short_filename(&path), MAX_LINE_LENGTH)),
+        json!(truncate(&short_filename(path), MAX_LINE_LENGTH)),
     );
-    out.insert("abs_path".into(), json!(truncate(&path, MAX_LINE_LENGTH)));
+    out.insert("abs_path".into(), json!(truncate(path, MAX_LINE_LENGTH)));
     let Some(line) = frame.line else {
         return Value::Object(out);
     };
     out.insert("lineno".into(), json!(line));
     let lines = sources
-        .entry(path.clone())
-        .or_insert_with(|| read_source(&path));
+        .entry(path.to_string())
+        .or_insert_with(|| read_source(path));
     if let Some((before, at, after)) = lines.as_deref().and_then(|l| context(l, line)) {
         out.insert("pre_context".into(), json!(before));
         out.insert("context_line".into(), json!(at));
@@ -495,6 +674,29 @@ mod tests {
              at ./csu/../sysdeps/nptl/libc_start_call_main.h:58:16
 ";
 
+    /// Rules for an application that runs in /home/dev/probeapp, with this
+    /// crate at /home/dev/cronitor-rust when it is not in the registry.
+    fn rules() -> Rules {
+        Rules {
+            include: Vec::new(),
+            exclude: Vec::new(),
+            sdk_sources: "/home/dev/cronitor-rust/src/".into(),
+            cwd: Some("/home/dev/probeapp".into()),
+        }
+    }
+
+    fn raw(function: &str, file: Option<&str>) -> RawFrame {
+        RawFrame {
+            function: function.into(),
+            file: file.map(str::to_string),
+            line: None,
+        }
+    }
+
+    fn frame(function: &str, file: Option<&str>) -> Frame {
+        Frame::new(raw(function, file), &rules())
+    }
+
     #[test]
     fn parses_functions_files_and_lines() {
         let frames = parse(PANIC);
@@ -527,9 +729,9 @@ mod tests {
 
     #[test]
     fn a_panic_stack_starts_at_the_panic_and_has_no_sdk_frames() {
-        let functions: Vec<String> = select(parse(PANIC), true)
+        let functions: Vec<String> = select(resolve(PANIC, &rules()), true)
             .into_iter()
-            .map(|f| f.function)
+            .map(|f| f.raw)
             .collect();
         assert_eq!(
             functions,
@@ -548,9 +750,9 @@ mod tests {
 
     #[test]
     fn frames_of_this_crate_are_left_out_wherever_they_are() {
-        let frames = select(parse(PANIC), false);
+        let frames = select(resolve(PANIC, &rules()), false);
         assert_eq!(frames.len(), 13);
-        assert_eq!(frames.last().unwrap().function, parse(PANIC)[1].function);
+        assert_eq!(frames.last().unwrap().raw, parse(PANIC)[1].function);
     }
 
     #[test]
@@ -567,9 +769,9 @@ mod tests {
    8: <cronitor::client::Client>::job_with::<(), myapp::Failed, myapp::main::{closure#0}>
    9: myapp::main
 ";
-        let functions: Vec<String> = select(parse(text), false)
+        let functions: Vec<String> = select(resolve(text, &rules()), false)
             .into_iter()
-            .map(|f| f.function)
+            .map(|f| f.raw)
             .collect();
         assert_eq!(
             functions,
@@ -579,12 +781,8 @@ mod tests {
 
     #[test]
     fn a_very_deep_stack_keeps_both_ends() {
-        let deep: Vec<RawFrame> = (0..250)
-            .map(|i| RawFrame {
-                function: format!("myapp::f{i}"),
-                file: None,
-                line: None,
-            })
+        let deep: Vec<Frame> = (0..250)
+            .map(|i| frame(&format!("myapp::f{i}"), None))
             .collect();
         let kept = select(deep, false);
         assert_eq!(kept.len(), 100);
@@ -595,40 +793,289 @@ mod tests {
     }
 
     #[test]
-    fn in_app_is_false_for_std_registry_crates_and_c_symbols() {
+    fn in_app_is_decided_by_the_file_and_then_by_the_crate() {
         let registry = "/home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f/serde_json-1.0.140/src/de.rs";
+        let docker =
+            "/usr/local/cargo/registry/src/index.crates.io-6f17d22bba15001f/mylib-1.0.0/src/lib.rs";
+        let git = "/home/dev/.cargo/git/checkouts/mylib-0a1b2c3d4e5f6a7b/9f8e7d6/src/lib.rs";
         let rustc = "/rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/option.rs";
-        assert!(in_app("myapp::jobs::run", Some("./src/jobs.rs")));
-        assert!(in_app("myapp::jobs::run", None));
-        assert!(in_app(
-            "<myapp::Job as core::fmt::Display>::fmt",
-            Some("src/job.rs")
-        ));
-        assert!(!in_app("serde_json::de::from_str", Some(registry)));
-        assert!(!in_app("core::option::unwrap_failed", Some(rustc)));
-        assert!(!in_app("<core::option::Option<u8>>::unwrap", None));
-        assert!(!in_app(
-            "<&dyn core::ops::function::Fn<()> as core::ops::function::FnOnce<()>>::call_once",
+        let rustup = "/home/dev/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/option.rs";
+        for (function, file, expected) in [
+            ("myapp::jobs::run", Some("./src/jobs.rs"), true),
+            ("myapp::jobs::run", None, true),
+            (
+                "<myapp::Job as core::fmt::Display>::fmt",
+                Some("src/job.rs"),
+                true,
+            ),
+            // a project that happens to be named after a cargo directory
+            ("registry::serve", Some("/srv/registry/src/main.rs"), true),
+            // the file wins over the crate
+            ("serde_json::de::from_str", Some(registry), false),
+            ("mylib::run", Some(registry), false),
+            ("mylib::run", Some(docker), false),
+            ("mylib::run", Some(git), false),
+            ("core::option::unwrap_failed", Some(rustc), false),
+            ("myapp::jobs::run::{closure#0}", Some(rustup), false),
+            // without debug information the crate decides
+            ("mylib::run", None, true),
+            ("<core::option::Option<u8>>::unwrap", None, false),
+            ("std::rt::lang_start::<()>", None, false),
+            ("test::run_test::{closure#0}", None, false),
+            ("__rustc::rust_begin_unwind", None, false),
+            ("<tokio::runtime::blocking::pool::Inner>::run", None, false),
+            ("tokio_util::sync::CancellationToken::cancel", None, false),
+            ("futures_util::future::FutureExt::poll_unpin", None, false),
+            (
+                "<hyper::proto::h1::dispatch::Dispatcher<D, Bs, I, T>>::poll_loop",
+                None,
+                false,
+            ),
+            ("tower::util::oneshot::Oneshot::poll", None, false),
+            ("axum::serve::serve", None, false),
+            ("actix_web::server::HttpServer::run", None, false),
+            (
+                "rayon_core::registry::WorkerThread::wait_until_cold",
+                None,
+                false,
+            ),
+            ("tokio_jobs_of_mine::run", None, false),
+            ("logistics::route", None, true),
+            (
+                "<&dyn core::ops::function::Fn<()> as core::ops::function::FnOnce<()>>::call_once",
+                None,
+                false,
+            ),
+            (
+                "<fn() as core::ops::function::FnOnce<()>>::call_once",
+                None,
+                false,
+            ),
+            (
+                "<myapp::main::{closure#0} as core::ops::function::FnOnce<()>>::call_once",
+                None,
+                false,
+            ),
+            // not a Rust path: the file decides
+            ("main", None, false),
+            ("__rust_try", None, false),
+            (
+                "__libc_start_call_main",
+                Some("./csu/../sysdeps/nptl/libc_start_call_main.h"),
+                false,
+            ),
+            // with line tables only, an inlined function has a short name
+            ("run", Some("./src/jobs.rs"), true),
+            ("{closure#0}", Some("./src/main.rs"), true),
+            ("index<u32, usize>", Some(rustc), false),
+            ("poll<myapp::main::{closure_env#0}>", Some(registry), false),
+        ] {
+            let frame = frame(function, file);
+            assert_eq!(frame.in_app, expected, "{function} at {file:?}");
+            assert!(!frame.sdk, "{function} at {file:?}");
+        }
+    }
+
+    #[test]
+    fn in_app_include_and_exclude_win_over_the_default_rule() {
+        let config = Config::new()
+            .with_in_app_include(["tokio::runtime", "my-lib", "std::rt::"])
+            .with_in_app_exclude(["myapp::vendored", "otherlib", " "]);
+        let rules = Rules::new(&config);
+        let registry = "/home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f/my-lib-1.0.0/src/lib.rs";
+        for (function, file, expected) in [
+            ("<tokio::runtime::blocking::pool::Inner>::run", None, true),
+            ("tokio::runtime_metrics::get", None, false),
+            ("tokio::task::spawn", None, false),
+            ("my_lib::run", Some(registry), true),
+            ("std::rt::lang_start::<()>", None, true),
+            ("std::rtx::f", None, false),
+            ("myapp::vendored::parse", Some("./src/vendored.rs"), false),
+            (
+                "<myapp::vendored::Parser as core::fmt::Debug>::fmt",
+                None,
+                false,
+            ),
+            ("myapp::vendored_not::parse", None, true),
+            ("myapp::main", None, true),
+            ("otherlib::run", None, false),
+        ] {
+            let frame = Frame::new(raw(function, file), &rules);
+            assert_eq!(frame.in_app, expected, "{function}");
+        }
+    }
+
+    #[test]
+    fn frames_of_this_crate_are_known_by_their_file_too() {
+        let rules = rules();
+        let own = |function: &str, file: Option<&str>| Frame::new(raw(function, file), &rules).sdk;
+        let registry = "/home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f";
+        assert!(own(
+            "<cronitor::client::Client>::job_with::<(), myapp::Failed, myapp::run>",
             None
         ));
-        assert!(!in_app(
-            "<fn() as core::ops::function::FnOnce<()>>::call_once",
+        assert!(own("cronitor::capture::guarded", None));
+        assert!(own(
+            "cronitor::job::<impl cronitor::client::Client>::job",
             None
         ));
-        assert!(!in_app("std::rt::lang_start::<()>", None));
-        assert!(!in_app("main", None));
-        assert!(!in_app(
-            "__libc_start_call_main",
-            Some("./csu/../sysdeps/nptl/libc_start_call_main.h")
+        // inlined in an optimized build: a short name, and the file says whose it is
+        for file in [
+            format!("{registry}/cronitor-sdk-3.0.0/src/capture.rs"),
+            format!("{registry}/cronitor-sdk-12.0.0-rc.1/src/job.rs"),
+            "/home/dev/myapp/vendor/cronitor-sdk/src/job.rs".to_string(),
+            "C:\\Users\\dev\\.cargo\\registry\\src\\index.crates.io-6f17d22bba15001f\\cronitor-sdk-3.0.0\\src\\job.rs".to_string(),
+            // this checkout, as a path dependency
+            "/home/dev/cronitor-rust/src/capture.rs".to_string(),
+        ] {
+            assert!(own("capture_error<myapp::Failed>", Some(&file)), "{file}");
+        }
+        for file in [
+            "/home/dev/cronitor-rust/tests/capture.rs".to_string(),
+            "/home/dev/cronitor-rust/examples/job.rs".to_string(),
+            "/home/dev/cronitor-sdk-demo/src/main.rs".to_string(),
+            "/home/dev/cronitor-sdk-3.0.0/README.md".to_string(),
+            format!("{registry}/cronitor-sdk-extras-1.0.0/src/lib.rs"),
+            "./src/capture.rs".to_string(),
+        ] {
+            assert!(!own("capture_error<myapp::Failed>", Some(&file)), "{file}");
+        }
+        assert!(!own("cronitor_jobs::run", None));
+    }
+
+    /// The functions of the frames to send, oldest call first, and whether
+    /// each is in-app.
+    fn selected(text: &str, panic: bool, rules: &Rules) -> Vec<(String, bool)> {
+        select(resolve(text, rules), panic)
+            .into_iter()
+            .map(|frame| {
+                assert!(
+                    !frame.raw.contains("cronitor::") || !frame.in_app,
+                    "{frame:?}"
+                );
+                let path = frame.path.unwrap_or_default();
+                assert!(!path.contains("cronitor"), "an SDK file: {path}");
+                (frame.function, frame.in_app)
+            })
+            .collect()
+    }
+
+    fn in_app_frames(text: &str, panic: bool) -> Vec<String> {
+        selected(text, panic, &rules())
+            .into_iter()
+            .filter_map(|(function, in_app)| in_app.then_some(function))
+            .collect()
+    }
+
+    // The files under tests/fixtures/backtraces hold the text of `Backtrace`
+    // as this crate read it in a small application (`probeapp`) built in each
+    // profile. Only the directories are rewritten: the SDK is where the
+    // cargo registry would unpack it, or at /home/dev/cronitor-rust.
+
+    #[test]
+    fn a_debug_build_marks_the_frames_of_the_application() {
+        let capture = include_str!("../tests/fixtures/backtraces/debug_capture.txt");
+        assert_eq!(
+            in_app_frames(capture, false),
+            [
+                "probeapp::main",
+                "probeapp::jobs::import::report",
+                "probeapp::jobs::import::capture",
+            ]
+        );
+        let frames = selected(capture, false, &rules());
+        assert_eq!(frames.last().unwrap().0, "probeapp::jobs::import::capture");
+
+        let panic = include_str!("../tests/fixtures/backtraces/debug_job_panic.txt");
+        assert_eq!(
+            in_app_frames(panic, true),
+            [
+                "probeapp::main",
+                "probeapp::main::{closure}",
+                "probeapp::main::{closure}::{closure}",
+                "probeapp::jobs::Worker::run",
+                "probeapp::jobs::Worker::run::{closure}",
+                "<probeapp::jobs::Worker as probeapp::jobs::Task>::step",
+            ]
+        );
+    }
+
+    #[test]
+    fn rust_1_75_and_current_compilers_give_the_same_application_frames() {
+        let parts = |text: &str| -> Vec<(Option<String>, String)> {
+            in_app_frames(text, true)
+                .into_iter()
+                .map(|function| (module_of(&function), function))
+                .collect()
+        };
+        let current = parts(include_str!(
+            "../tests/fixtures/backtraces/debug_job_panic.txt"
         ));
+        let legacy = parts(include_str!(
+            "../tests/fixtures/backtraces/debug_job_panic_rust_1_75.txt"
+        ));
+        assert_eq!(legacy, current);
+        assert_eq!(current[3].0.as_deref(), Some("probeapp::jobs::Worker"));
+        assert_eq!(current[5].0.as_deref(), Some("probeapp::jobs"));
+    }
+
+    #[test]
+    fn a_release_build_with_line_tables_marks_the_frames_of_the_application() {
+        // every function of the application has a short name here
+        let capture = include_str!("../tests/fixtures/backtraces/line_tables_capture.txt");
+        assert_eq!(in_app_frames(capture, false), ["main", "report", "capture"]);
+        let frames = select(resolve(capture, &rules()), false);
+        let caller = frames.last().unwrap();
+        assert_eq!(caller.function, "capture");
+        assert_eq!(
+            caller.path.as_deref(),
+            Some("/home/dev/probeapp/src/jobs/import.rs")
+        );
+        assert_eq!(caller.line, Some(19));
+
+        // the SDK as a path dependency: its frames are known by its directory
+        let job_error =
+            include_str!("../tests/fixtures/backtraces/line_tables_job_error_path_dependency.txt");
+        assert_eq!(in_app_frames(job_error, false), ["main"]);
+
+        let panic = include_str!("../tests/fixtures/backtraces/line_tables_tokio_job_panic.txt");
+        let frames = selected(panic, true, &rules());
+        assert_eq!(
+            in_app_frames(panic, true),
+            ["{closure}", "{closure}", "run", "{closure}", "step"]
+        );
+        // tokio's inlined functions have short names and registry files
+        assert!(frames.contains(&("poll".to_string(), false)), "{frames:?}");
+        assert!(!frames.iter().any(|(f, _)| f == "job" || f == "job_with"));
+    }
+
+    #[test]
+    fn a_release_build_without_debug_information_goes_by_the_crate() {
+        let capture = include_str!("../tests/fixtures/backtraces/release_capture.txt");
+        assert_eq!(in_app_frames(capture, false), ["probeapp::main"]);
+        let frames = selected(capture, false, &rules());
+        assert_eq!(
+            frames.last().unwrap(),
+            &("probeapp::main".to_string(), true)
+        );
+
+        // The job's closure is inlined into the SDK's `job`, so nothing of
+        // the application is left in this stack, and tokio is not in-app.
+        let tokio = include_str!("../tests/fixtures/backtraces/release_tokio_job_panic.txt");
+        let frames = selected(tokio, true, &rules());
+        assert!(frames.iter().any(|(f, _)| f.starts_with("tokio::runtime")));
+        assert_eq!(in_app_frames(tokio, true), Vec::<String>::new());
+
+        let legacy = include_str!("../tests/fixtures/backtraces/release_job_panic_rust_1_75.txt");
+        assert_eq!(in_app_frames(legacy, true), ["probeapp::main"]);
     }
 
     #[test]
     fn frame_json_has_short_filenames_and_omits_what_is_unknown() {
         let mut sources = HashMap::new();
-        let frames = parse(PANIC);
+        let frames = resolve(PANIC, &rules());
         assert_eq!(
-            frame_json(&frames[9], None, &mut sources),
+            frame_json(&frames[9], &mut sources),
             json!({
                 "function": "serde_json::de::from_str",
                 "module": "serde_json::de",
@@ -639,15 +1086,15 @@ mod tests {
             })
         );
         assert_eq!(
-            frame_json(&frames[6], None, &mut sources)["filename"],
+            frame_json(&frames[6], &mut sources)["filename"],
             "library/core/src/option.rs"
         );
         assert_eq!(
-            frame_json(&frames[12], None, &mut sources),
+            frame_json(&frames[12], &mut sources),
             json!({"function": "myapp::main", "module": "myapp", "in_app": true})
         );
         assert_eq!(
-            frame_json(&frames[14], None, &mut sources),
+            frame_json(&frames[14], &mut sources),
             json!({"function": "main", "in_app": false})
         );
     }
@@ -655,13 +1102,8 @@ mod tests {
     #[test]
     fn frame_json_has_the_raw_function_when_it_differs() {
         let mut sources = HashMap::new();
-        let frame = |function: &str| RawFrame {
-            function: function.into(),
-            file: None,
-            line: None,
-        };
         assert_eq!(
-            frame_json(&frame("myapp::main::{closure#3}"), None, &mut sources),
+            frame_json(&frame("myapp::main::{closure#3}", None), &mut sources),
             json!({
                 "function": "myapp::main::{closure}",
                 "raw_function": "myapp::main::{closure#3}",
@@ -670,10 +1112,10 @@ mod tests {
             })
         );
         assert_eq!(
-            frame_json(&frame("myapp::main::{{closure}}"), None, &mut sources)["function"],
+            frame_json(&frame("myapp::main::{{closure}}", None), &mut sources)["function"],
             "myapp::main::{closure}"
         );
-        let plain = frame_json(&frame("myapp::main"), None, &mut sources);
+        let plain = frame_json(&frame("myapp::main", None), &mut sources);
         assert!(plain.get("raw_function").is_none(), "{plain}");
     }
 
