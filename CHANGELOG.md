@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+**Group hashes change.** The fixes under "Grouping" change what Cronitor hashes for an
+error, so an error that 3.0.0 sent to one group goes to a new group after the upgrade. The
+old group stops receiving events and can be resolved.
+
+### Grouping
+
+- Every stack frame with a Rust path has a `module` (`myapp::jobs` for `myapp::jobs::run`),
+  which Cronitor groups by instead of the file path. In 3.0.0 the group of an error
+  depended on the directory the process was started from. `filename` no longer depends on
+  the working directory or the build directory either (`src/jobs/import.rs`), and
+  `abs_path` is absolute.
+
 ## [3.0.0] - 2026-12-05
 
 This release adds error tracking and makes the SDK work like the Python, Ruby and JS

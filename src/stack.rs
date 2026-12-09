@@ -11,6 +11,7 @@ use crate::util::truncate;
 const MAX_FRAMES: usize = 100;
 const CONTEXT_LINES: usize = 5;
 const MAX_LINE_LENGTH: usize = 1000;
+const MAX_MODULE_LENGTH: usize = 255;
 /// Source files larger than this are not read for context lines.
 const MAX_SOURCE_BYTES: u64 = 2 * 1024 * 1024;
 
@@ -39,10 +40,12 @@ pub(crate) fn frames(backtrace: &Backtrace, panic: bool) -> Vec<Value> {
     if backtrace.status() != BacktraceStatus::Captured {
         return Vec::new();
     }
+    let cwd = std::env::current_dir().ok();
+    let cwd = cwd.as_deref().and_then(|dir| dir.to_str());
     let mut sources = HashMap::new();
     select(parse(&backtrace.to_string()), panic)
         .iter()
-        .map(|frame| frame_json(frame, &mut sources))
+        .map(|frame| frame_json(frame, cwd, &mut sources))
         .collect()
 }
 
@@ -176,28 +179,174 @@ fn in_app(function: &str, file: Option<&str>) -> bool {
         && !function.contains(" as core::ops::function::")
 }
 
-/// A short form of a source path: the part after the toolchain or registry
-/// directory, or the path itself.
-fn short_filename(path: &str) -> &str {
-    if let Some(rest) = path.strip_prefix("/rustc/") {
-        return rest.split_once('/').map_or(path, |(_, library)| library);
+/// The absolute form of a source path as `Backtrace` prints it: a file under
+/// the working directory `cwd` is printed as `./src/main.rs`. Other relative
+/// paths, such as those of the C library, lose only a leading `./`.
+fn absolute_path(path: &str, cwd: Option<&str>) -> String {
+    for (prefix, separator) in [("./", '/'), (".\\", '\\')] {
+        let Some(rest) = path.strip_prefix(prefix) else {
+            continue;
+        };
+        return match cwd.filter(|_| rest.ends_with(".rs")) {
+            Some(cwd) => format!("{}{separator}{rest}", cwd.trim_end_matches(['/', '\\'])),
+            None => rest.to_string(),
+        };
     }
-    for marker in ["/.cargo/registry/src/", "\\.cargo\\registry\\src\\"] {
-        if let Some((_, rest)) = path.split_once(marker) {
-            return rest
-                .split_once(['/', '\\'])
-                .map_or(rest, |(_, krate)| krate);
-        }
-    }
-    path
+    path.to_string()
 }
 
-fn frame_json(frame: &RawFrame, sources: &mut HashMap<String, Option<Vec<String>>>) -> Value {
+/// Directories that hold the source files of a cargo package.
+const SOURCE_DIRECTORIES: [&str; 4] = ["src", "tests", "examples", "benches"];
+
+/// A short form of a source path that is the same wherever the code was
+/// built and wherever the process runs: `library/core/src/option.rs` for the
+/// toolchain, `serde_json-1.0.140/src/de.rs` for a crate of the cargo
+/// registry, and for other Rust files the part from the last `src`, `tests`,
+/// `examples` or `benches` directory on, such as `src/jobs/import.rs`.
+fn short_filename(path: &str) -> String {
+    let path = path.replace('\\', "/");
+    let after_first = |rest: &str| rest.split_once('/').map(|(_, tail)| tail.to_string());
+    if let Some(library) = path.strip_prefix("/rustc/").and_then(after_first) {
+        return library;
+    }
+    if let Some((_, library)) = path.split_once("/lib/rustlib/src/rust/") {
+        return library.to_string();
+    }
+    if let Some((_, rest)) = path.split_once("/registry/src/") {
+        if let Some(krate) = after_first(rest) {
+            return krate;
+        }
+    }
+    if let Some((_, checkout)) = path.split_once("/git/checkouts/") {
+        return checkout.to_string();
+    }
+    if !path.ends_with(".rs") {
+        return path;
+    }
+    let segments: Vec<&str> = path.split('/').collect();
+    let file = segments.len() - 1;
+    let start = segments[..file]
+        .iter()
+        .rposition(|segment| SOURCE_DIRECTORIES.contains(segment))
+        .unwrap_or(file);
+    segments[start..].join("/")
+}
+
+/// `name` without generic arguments: `a::f::<T>` and `f<T>` become `a::f`
+/// and `f`. The types of `<T as Trait>::f` and `<T>::f` stay, without their
+/// own arguments.
+fn without_generics(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut rest = name;
+    while let Some(open) = rest.find('<') {
+        let (before, bracketed) = rest.split_at(open);
+        out.push_str(before);
+        let close = closing_bracket(bracketed);
+        let inner = &bracketed[1..close];
+        if opens_a_type(&out, inner) {
+            out.push('<');
+            out.push_str(&without_generics(inner));
+            out.push('>');
+        } else if out.ends_with("::") {
+            out.truncate(out.len() - 2);
+        }
+        rest = bracketed.get(close + 1..).unwrap_or_default();
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The index of the `>` that closes the `<` at the start of `text`, or the
+/// length of `text` when it is cut off. The `>` of `->` closes nothing.
+fn closing_bracket(text: &str) -> usize {
+    let mut depth = 0usize;
+    let mut previous = b' ';
+    for (index, byte) in text.bytes().enumerate() {
+        match byte {
+            b'<' => depth += 1,
+            b'>' if previous != b'-' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return index;
+                }
+            }
+            _ => {}
+        }
+        previous = byte;
+    }
+    text.len()
+}
+
+/// True when a `<` after `before` opens a type, as in `<T as Trait>::f` and
+/// in the `a::<impl T>::f` of legacy symbol names, not generic arguments.
+fn opens_a_type(before: &str, inner: &str) -> bool {
+    match before.chars().next_back() {
+        None => true,
+        Some(':') => inner.starts_with("impl "),
+        Some(c) => !(c.is_alphanumeric() || c == '_' || c == '}'),
+    }
+}
+
+/// The module path of a function: `myapp::jobs` for `myapp::jobs::run`, and
+/// for `<myapp::jobs::Worker as myapp::Task>::step` the path of the type,
+/// or of the trait when the type has none. `None` for a name that is not a
+/// Rust path, such as the C `main`.
+fn module_of(function: &str) -> Option<String> {
+    let name = without_generics(function);
+    let (path, implemented) = match name.find('<') {
+        Some(open) => (&name[..open], &name[open..]),
+        None => (name.as_str(), ""),
+    };
+    if implemented.is_empty() {
+        return parent(path);
+    }
+    let inner = &implemented[1..closing_bracket(implemented)];
+    let inner = inner.strip_prefix("impl ").unwrap_or(inner);
+    let (first, second) = match inner.split_once(" as ").or(inner.split_once(" for ")) {
+        Some((first, second)) => (first, Some(second)),
+        None => (inner, None),
+    };
+    let named = |path: &str| {
+        let path = path.trim_start_matches(['&', '*']);
+        Some(format!(
+            "{}::",
+            parent(path.strip_prefix("dyn ").unwrap_or(path))?
+        ))
+    };
+    let module = named(first)
+        .or_else(|| second.and_then(named))
+        .unwrap_or_else(|| path.to_string());
+    let module = module.trim_end_matches("::");
+    (!module.is_empty()).then(|| module.to_string())
+}
+
+/// `a::b` for the path `a::b::c`, and for `a::b::c::{closure#0}`.
+fn parent(path: &str) -> Option<String> {
+    let mut segments: Vec<&str> = path.split("::").collect();
+    while segments.last().is_some_and(|last| last.starts_with('{')) {
+        segments.pop();
+    }
+    segments.pop()?;
+    let is_name = |segment: &&str| {
+        !segment.is_empty() && segment.chars().all(|c| c.is_alphanumeric() || c == '_')
+    };
+    (!segments.is_empty() && segments.iter().all(is_name)).then(|| segments.join("::"))
+}
+
+fn frame_json(
+    frame: &RawFrame,
+    cwd: Option<&str>,
+    sources: &mut HashMap<String, Option<Vec<String>>>,
+) -> Value {
     let mut out = Map::new();
     out.insert(
         "function".into(),
         json!(truncate(&frame.function, MAX_LINE_LENGTH)),
     );
+    // Cronitor groups by `module` when a frame has one, and by `filename` otherwise.
+    if let Some(module) = module_of(&frame.function) {
+        out.insert("module".into(), json!(truncate(&module, MAX_MODULE_LENGTH)));
+    }
     out.insert(
         "in_app".into(),
         json!(in_app(&frame.function, frame.file.as_deref())),
@@ -205,19 +354,19 @@ fn frame_json(frame: &RawFrame, sources: &mut HashMap<String, Option<Vec<String>
     let Some(file) = frame.file.as_deref() else {
         return Value::Object(out);
     };
-    let path = file.strip_prefix("./").unwrap_or(file);
+    let path = absolute_path(file, cwd);
     out.insert(
         "filename".into(),
-        json!(truncate(short_filename(path), MAX_LINE_LENGTH)),
+        json!(truncate(&short_filename(&path), MAX_LINE_LENGTH)),
     );
-    out.insert("abs_path".into(), json!(truncate(path, MAX_LINE_LENGTH)));
+    out.insert("abs_path".into(), json!(truncate(&path, MAX_LINE_LENGTH)));
     let Some(line) = frame.line else {
         return Value::Object(out);
     };
     out.insert("lineno".into(), json!(line));
     let lines = sources
-        .entry(file.to_string())
-        .or_insert_with(|| read_source(file));
+        .entry(path.clone())
+        .or_insert_with(|| read_source(&path));
     if let Some((before, at, after)) = lines.as_deref().and_then(|l| context(l, line)) {
         out.insert("pre_context".into(), json!(before));
         out.insert("context_line".into(), json!(at));
@@ -421,9 +570,10 @@ mod tests {
         let mut sources = HashMap::new();
         let frames = parse(PANIC);
         assert_eq!(
-            frame_json(&frames[9], &mut sources),
+            frame_json(&frames[9], None, &mut sources),
             json!({
                 "function": "serde_json::de::from_str",
+                "module": "serde_json::de",
                 "filename": "serde_json-1.0.140/src/de.rs",
                 "abs_path": "/home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f/serde_json-1.0.140/src/de.rs",
                 "lineno": 2612,
@@ -431,13 +581,122 @@ mod tests {
             })
         );
         assert_eq!(
-            frame_json(&frames[6], &mut sources)["filename"],
+            frame_json(&frames[6], None, &mut sources)["filename"],
             "library/core/src/option.rs"
         );
         assert_eq!(
-            frame_json(&frames[12], &mut sources),
-            json!({"function": "myapp::main", "in_app": true})
+            frame_json(&frames[12], None, &mut sources),
+            json!({"function": "myapp::main", "module": "myapp", "in_app": true})
         );
+        assert_eq!(
+            frame_json(&frames[14], None, &mut sources),
+            json!({"function": "main", "in_app": false})
+        );
+    }
+
+    #[test]
+    fn the_module_is_the_path_of_the_function_or_of_its_type() {
+        for (function, module) in [
+            ("myapp::jobs::run", Some("myapp::jobs")),
+            ("myapp::main", Some("myapp")),
+            ("myapp::main::{closure#1}::{closure#0}", Some("myapp")),
+            ("myapp::jobs::import::{{closure}}", Some("myapp::jobs")),
+            ("myapp::report::<cronitor::client::Client>", Some("myapp")),
+            ("std::rt::lang_start::<()>::{closure#0}", Some("std::rt")),
+            ("<myapp::jobs::Worker as myapp::Task>::step", Some("myapp::jobs")),
+            ("<myapp::jobs::Worker>::run::{closure#0}", Some("myapp::jobs")),
+            ("myapp::jobs::Worker::run::{{closure}}", Some("myapp::jobs::Worker")),
+            (
+                "cronitor::job::<impl cronitor::client::Client>::job_with",
+                Some("cronitor::client"),
+            ),
+            (
+                "<alloc::vec::Vec<u32> as core::ops::index::Index<usize>>::index",
+                Some("alloc::vec"),
+            ),
+            (
+                "<usize as core::slice::index::SliceIndex<[u32]>>::index",
+                Some("core::slice::index"),
+            ),
+            (
+                "<fn() -> core::result::Result<u32, alloc::string::String> as core::ops::function::FnOnce<()>>::call_once",
+                Some("core::ops::function"),
+            ),
+            (
+                "<&dyn core::ops::function::Fn<(), Output = i32> + core::marker::Sync as core::ops::function::FnOnce<()>>::call_once",
+                Some("core::ops::function"),
+            ),
+            (
+                "core::slice::index::<impl core::ops::index::Index<I> for [T]>::index",
+                Some("core::ops::index"),
+            ),
+            ("__rustc::rust_begin_unwind", Some("__rustc")),
+            ("main", None),
+            ("__libc_start_call_main", None),
+            ("{closure#0}", None),
+            ("capture_error<myapp::ImportError>", None),
+            (
+                "job<u32, alloc::string::String, fn() -> core::result::Result<u32, alloc::string::String>>",
+                None,
+            ),
+            ("<unknown>", None),
+            ("", None),
+        ] {
+            assert_eq!(module_of(function).as_deref(), module, "{function}");
+        }
+    }
+
+    #[test]
+    fn a_filename_is_the_same_from_every_working_directory_and_build_directory() {
+        // the same file as `Backtrace` prints it from the crate root, from
+        // its parent directory and from elsewhere
+        for (printed, cwd) in [
+            ("./src/jobs/import.rs", "/home/dev/myapp"),
+            ("./myapp/src/jobs/import.rs", "/home/dev"),
+            ("/home/dev/myapp/src/jobs/import.rs", "/"),
+        ] {
+            let path = absolute_path(printed, Some(cwd));
+            assert_eq!(path, "/home/dev/myapp/src/jobs/import.rs");
+            assert_eq!(short_filename(&path), "src/jobs/import.rs");
+        }
+        assert_eq!(absolute_path("./src/main.rs", Some("/")), "/src/main.rs");
+        assert_eq!(
+            absolute_path(".\\src\\main.rs", Some("C:\\work\\myapp")),
+            "C:\\work\\myapp\\src\\main.rs"
+        );
+        assert_eq!(absolute_path("./src/main.rs", None), "src/main.rs");
+        let libc = absolute_path("./csu/../csu/libc-start.c", Some("/home/dev/myapp"));
+        assert_eq!(libc, "csu/../csu/libc-start.c");
+        assert_eq!(short_filename(&libc), "csu/../csu/libc-start.c");
+
+        for (path, filename) in [
+            ("/build/1f3a/myapp/src/main.rs", "src/main.rs"),
+            ("C:\\work\\myapp\\src\\parse.rs", "src/parse.rs"),
+            ("/home/dev/ws/crates/worker/tests/it/run.rs", "tests/it/run.rs"),
+            ("/home/dev/myapp/build.rs", "build.rs"),
+            (
+                "/rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/option.rs",
+                "library/core/src/option.rs",
+            ),
+            (
+                "/home/dev/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/std/src/rt.rs",
+                "library/std/src/rt.rs",
+            ),
+            (
+                "/usr/local/cargo/registry/src/index.crates.io-6f17d22bba15001f/tokio-1.54.1/src/runtime/task/core.rs",
+                "tokio-1.54.1/src/runtime/task/core.rs",
+            ),
+            (
+                "C:\\Users\\dev\\.cargo\\registry\\src\\index.crates.io-6f17d22bba15001f\\serde_json-1.0.140\\src\\de.rs",
+                "serde_json-1.0.140/src/de.rs",
+            ),
+            (
+                "/home/dev/.cargo/git/checkouts/mylib-0a1b2c3d4e5f6a7b/9f8e7d6/src/lib.rs",
+                "mylib-0a1b2c3d4e5f6a7b/9f8e7d6/src/lib.rs",
+            ),
+        ] {
+            assert_eq!(short_filename(path), filename, "{path}");
+        }
     }
 
     #[test]

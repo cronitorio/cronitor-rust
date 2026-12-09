@@ -415,8 +415,11 @@ fn capture_error_sends_the_chain_oldest_first_with_the_call_site_stack() {
             .contains("capture_error_sends_the_chain"),
         "the newest frame is the caller: {functions:?}"
     );
+    assert_eq!(call_site["module"], "capture");
     assert_eq!(call_site["filename"], "tests/capture.rs");
-    assert_eq!(call_site["abs_path"], "tests/capture.rs");
+    let abs_path = std::path::Path::new(call_site["abs_path"].as_str().unwrap());
+    assert!(abs_path.is_absolute(), "{abs_path:?}");
+    assert!(abs_path.ends_with("tests/capture.rs"), "{abs_path:?}");
     assert_eq!(call_site["in_app"], true);
     assert!(call_site["lineno"].as_u64().unwrap() > 1);
     assert!(
