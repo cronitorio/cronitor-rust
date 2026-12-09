@@ -35,6 +35,18 @@ pub(crate) fn display_text<T: Display + ?Sized>(value: &T) -> String {
         .unwrap_or_else(|_| format!("<unprintable {}>", std::any::type_name::<T>()))
 }
 
+/// The alternate (`{:#}`) text of `value` when it is `text`, then `: ` and
+/// more: the form in which `anyhow::Error` and `eyre::Report` print their
+/// causes. `None` for every other alternate form, such as the pretty-printed
+/// `Debug` of a type whose `Display` forwards to it.
+pub(crate) fn causes_text<T: Display + ?Sized>(value: &T, text: &str) -> Option<String> {
+    let alternate = panic::catch_unwind(AssertUnwindSafe(|| format!("{value:#}"))).ok()?;
+    alternate
+        .strip_prefix(text)
+        .is_some_and(|more| more.starts_with(": "))
+        .then_some(alternate)
+}
+
 /// `text` cut to at most `max` characters.
 pub(crate) fn truncate(text: &str, max: usize) -> &str {
     match text.char_indices().nth(max) {
@@ -46,6 +58,34 @@ pub(crate) fn truncate(text: &str, max: usize) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_alternate_text_is_used_only_when_it_adds_causes() {
+        struct Chain;
+        impl Display for Chain {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(if f.alternate() { "a: b: c" } else { "a" })
+            }
+        }
+        struct Pretty;
+        impl Display for Pretty {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(if f.alternate() { "a {\n}" } else { "a {}" })
+            }
+        }
+        struct Panics;
+        impl Display for Panics {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                assert!(!f.alternate(), "no alternate form");
+                f.write_str("a")
+            }
+        }
+        assert_eq!(causes_text(&Chain, "a").as_deref(), Some("a: b: c"));
+        assert_eq!(causes_text(&Pretty, "a {}"), None);
+        assert_eq!(causes_text("a: b", "a: b"), None);
+        assert_eq!(causes_text(&7, "7"), None);
+        assert_eq!(causes_text(&Panics, "a"), None);
+    }
 
     #[test]
     fn truncate_counts_characters_not_bytes() {

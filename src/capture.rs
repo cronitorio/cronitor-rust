@@ -377,8 +377,14 @@ impl Mechanism {
 
 /// What made a job fail.
 pub(crate) enum Failure {
-    /// The job returned an error of the type with this `std::any::type_name`.
-    Error(&'static str),
+    /// The job returned an error.
+    Error {
+        /// The `std::any::type_name` of the error.
+        type_name: &'static str,
+        /// The text of the error with its causes, when it prints them in
+        /// its alternate form (`{:#}`).
+        causes: Option<String>,
+    },
     /// The job panicked with this payload.
     Panic(PanicId),
 }
@@ -453,7 +459,8 @@ impl Client {
     ///
     /// Sends nothing when no ingest key is set, or when an error with the
     /// same text was sent during this run of the job. `text` is the `Display`
-    /// text of the error or the panic message.
+    /// text of the error or the panic message. The value of the event is
+    /// that text, or the error's text with its causes when it has one.
     pub(crate) fn capture_job_failure(
         &self,
         failure: Failure,
@@ -470,27 +477,29 @@ impl Client {
             // A panic was not handled by the job: it ends the thread unless
             // something above the job catches it.
             let level = match failure {
-                Failure::Error(_) => Level::Error,
+                Failure::Error { .. } => Level::Error,
                 Failure::Panic(_) => Level::Fatal,
             };
-            let (module, name, frames) = match failure {
-                Failure::Error(type_name) => {
+            let mut value = text;
+            let (module, name, frames) = match &failure {
+                Failure::Error { type_name, causes } => {
                     let (module, name) = match unboxed(type_name) {
                         dynamic if dynamic.starts_with("dyn ") => (None, "Error"),
                         concrete => split_type_name(concrete),
                     };
+                    value = causes.as_deref().unwrap_or(text);
                     let stack = Backtrace::force_capture();
                     (module, name, stack::frames(&stack, false, &rules))
                 }
                 Failure::Panic(panic) => {
-                    let frames = match take_panic_stack(&panic) {
+                    let frames = match take_panic_stack(panic) {
                         Some(stack) => stack::frames(&stack, true, &rules),
                         None => stack::frames(&Backtrace::force_capture(), false, &rules),
                     };
                     (None, "panic", frames)
                 }
             };
-            let values = [exception_value(name, module, text, Mechanism::JOB, frames)];
+            let values = [exception_value(name, module, value, Mechanism::JOB, frames)];
             let options = CaptureOptions::new().series(series);
             let (event_id, mut event) = self.base_event(options, level, Some((monitor, env)));
             event.insert("exception".into(), json!({"values": values}));

@@ -206,6 +206,8 @@ let client = Client::new(Config::from_env().with_capture_exceptions(false));
 client.job_with(JobOptions::new("import-orders").capture_exceptions(false), || import_orders());
 ```
 
+The job wrapper knows the error only as `Display`, so its event has one exception and not the error's `source()` chain. An error that prints its causes in the alternate form, as `anyhow::Error` does with `{:#}`, has that text as the value of the event (`import failed: read orders.csv: No such file or directory`). To send the causes as exceptions of their own, pass the error to `capture_error` in the closure before you return it (`client.capture_error(&*err, CaptureOptions::new())` for an `anyhow` error).
+
 An error is sent once: if the job already passed an error with the same `Display` text to `capture_error`, or an inner job sent it, the outer job does not send it again. Captures you make explicitly are always sent.
 
 Errors and messages captured on the job's thread while it runs are bound to its monitor and run. Threads and async tasks started inside a job do not inherit this binding, so pass `.monitor(...)` and `.series(...)` explicitly to captures made there.

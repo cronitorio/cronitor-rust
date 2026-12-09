@@ -56,6 +56,10 @@ old group stops receiving events and can be resolved.
 
 - The event of a job that panicked has the level `fatal`. It was `error`, the same as a
   job that returned an `Err`. An alert rule on `level: [fatal]` now matches job panics.
+- The event of a job that returned an `Err` has the error's causes in its value when the
+  error prints them in its alternate (`{:#}`) form, as `anyhow::Error` and `eyre::Report`
+  do: `nightly import: read orders.csv: No such file or directory` instead of
+  `nightly import`. Other errors are sent as before, and so is the `fail` ping.
 
 ### Fixed
 
