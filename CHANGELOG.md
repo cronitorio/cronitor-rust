@@ -38,6 +38,11 @@ old group stops receiving events and can be resolved.
   function names, and its events carried a stack of `<unknown>` and C library frames that
   put every error of the program into one group. Such an event now has no `stacktrace`,
   and Cronitor groups it by its type and message.
+- A `dyn Error` is named `Error` unless its `Debug` form starts with the name of a type or
+  enum variant (`ParseIntError { .. }`, `NotFound(..)`, `DiskFull`). In 3.0.0 the first
+  word of the `Debug` form was the type, so an error whose `Debug` prints its message
+  (`user 12345 not found`) had the type `user`, and one that starts with an id had a
+  group for every id.
 
 ### Added
 

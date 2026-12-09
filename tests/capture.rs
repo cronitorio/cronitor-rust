@@ -571,8 +571,25 @@ fn in_app_include_and_exclude_decide_which_frames_are_the_applications() {
     assert!(in_test.contains(&true), "{in_test:?}");
 }
 
+/// An error whose `Debug` form is its message, as hand-written ones often are.
+struct UserNotFound(u32);
+
+impl std::fmt::Display for UserNotFound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "user {} not found", self.0)
+    }
+}
+
+impl std::fmt::Debug for UserNotFound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, f)
+    }
+}
+
+impl std::error::Error for UserNotFound {}
+
 #[test]
-fn capture_error_names_a_dyn_error_from_its_debug_form() {
+fn capture_error_names_a_dyn_error_from_the_type_name_in_its_debug_form() {
     let key = "0000000000000000000000000000000b";
     let server = MockServer::start();
     common::collect_envelopes(&server, "/e", 200);
@@ -580,6 +597,15 @@ fn capture_error_names_a_dyn_error_from_its_debug_form() {
 
     let parse: Box<dyn std::error::Error + Send + Sync> = Box::new("x".parse::<u32>().unwrap_err());
     let text: Box<dyn std::error::Error> = "plain text".into();
+    let forwarded: Box<dyn std::error::Error> = Box::new(UserNotFound(12345));
+    client
+        .capture_error(&*forwarded, CaptureOptions::new())
+        .unwrap();
+    assert!(client.flush(FLUSH));
+    let event = common::events(key).pop().unwrap();
+    let forwarded = &event["exception"]["values"][0];
+    assert_eq!(forwarded["type"], "Error", "not `user`");
+    assert_eq!(forwarded["value"], "user 12345 not found");
     client
         .capture_error(&*parse, CaptureOptions::new())
         .unwrap();
@@ -589,13 +615,13 @@ fn capture_error_names_a_dyn_error_from_its_debug_form() {
     assert!(client.flush(FLUSH));
 
     let events = common::events(key);
-    let parse = &events[0]["exception"]["values"][0];
+    let parse = &events[1]["exception"]["values"][0];
     assert_eq!(parse["type"], "ParseIntError");
     assert_eq!(parse["value"], "invalid digit found in string");
-    let text = &events[1]["exception"]["values"][0];
+    let text = &events[2]["exception"]["values"][0];
     assert_eq!(text["type"], "Error");
     assert_eq!(text["value"], "plain text");
-    assert_eq!(events[1]["level"], "fatal");
+    assert_eq!(events[2]["level"], "fatal");
 }
 
 #[test]

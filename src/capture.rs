@@ -390,8 +390,11 @@ impl Client {
     /// example when no ingest key is configured.
     ///
     /// Rust errors carry no stack trace, so the frames are those of the code
-    /// that called this method. A `dyn Error` is named after the first word
-    /// of its `Debug` form. Pass a boxed or `anyhow` error as
+    /// that called this method. A `dyn Error` has no type name at run time:
+    /// it is named after the type or enum variant that its `Debug` form
+    /// starts with (`ParseIntError { kind: InvalidDigit }`), and `Error`
+    /// when that form starts with anything else, such as the words of a
+    /// message. Pass a boxed or `anyhow` error as
     /// `client.capture_error(&*error, ...)` or `error.as_ref()`.
     ///
     /// The event is sent from a background thread; this call never blocks on
@@ -712,8 +715,13 @@ fn split_type_name(full: &str) -> (Option<&str>, &str) {
     }
 }
 
-/// The first word of an error's `Debug` form, which for a derived `Debug` is
-/// the name of the type or of the enum variant. `Error` when there is none.
+/// The name of the type or of the enum variant that an error's `Debug` form
+/// starts with, as a derived `Debug` writes it: an identifier with an
+/// uppercase first letter, followed by ` {`, by `(` or by nothing.
+///
+/// Anything else is `Error`. A `Debug` that forwards to `Display` starts
+/// with a word of the message (`user 12345 not found`), and a type named
+/// after it would make a group for every message.
 fn debug_type_name<E: Debug + ?Sized>(error: &E) -> String {
     /// Keeps the start of the output and stops the formatting after it.
     struct Start(String);
@@ -732,13 +740,18 @@ fn debug_type_name<E: Debug + ?Sized>(error: &E) -> String {
     let _ = panic::catch_unwind(AssertUnwindSafe(|| {
         let _ = write!(start, "{error:?}");
     }));
-    let end = start
-        .0
+    let text = start.0.as_str();
+    let end = text
         .find(|c: char| !(c.is_alphanumeric() || c == '_'))
-        .unwrap_or(start.0.len());
-    match &start.0[..end] {
-        "" => "Error".to_string(),
-        name => name.to_string(),
+        .unwrap_or(text.len());
+    let (name, rest) = text.split_at(end);
+    // a longer word may go on after the text that was kept
+    let whole = name.len() <= MAX_TYPE_LENGTH;
+    let ends = rest.is_empty() || rest.starts_with(" {") || rest.starts_with('(');
+    if whole && ends && name.starts_with(char::is_uppercase) {
+        name.to_string()
+    } else {
+        "Error".to_string()
     }
 }
 
@@ -787,6 +800,45 @@ fn new_event_id() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An error whose `Debug` form is this text, as `Display` forwarding gives.
+    struct Printed(&'static str);
+
+    impl Debug for Printed {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str(self.0)
+        }
+    }
+
+    #[test]
+    fn a_dyn_error_is_named_from_its_debug_form_only_when_that_starts_with_a_type_name() {
+        for (debug, name) in [
+            ("ParseIntError { kind: InvalidDigit }", "ParseIntError"),
+            (
+                "Os { code: 2, kind: NotFound, message: \"No such file\" }",
+                "Os",
+            ),
+            ("NotFound(\"orders.csv\")", "NotFound"),
+            ("DiskFull", "DiskFull"),
+            ("Disk_Full2", "Disk_Full2"),
+            // the text of a message, not the name of a type
+            ("user 12345 not found", "Error"),
+            ("98765 is not a valid id", "Error"),
+            ("Connection refused (os error 111)", "Error"),
+            ("Timeout: no answer in 5s", "Error"),
+            ("Failed to open orders.csv", "Error"),
+            ("Import {failed}", "Import"),
+            ("Import{failed}", "Error"),
+            ("\"plain text\"", "Error"),
+            ("_private", "Error"),
+            ("", "Error"),
+        ] {
+            assert_eq!(debug_type_name(&Printed(debug)), name, "{debug}");
+        }
+        let long = "A".repeat(5000);
+        let long: &'static str = Box::leak(long.into_boxed_str());
+        assert_eq!(debug_type_name(&Printed(long)), "Error");
+    }
 
     #[test]
     fn a_recorded_panic_stack_is_for_one_panic_and_ends_with_the_job() {
