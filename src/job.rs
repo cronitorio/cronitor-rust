@@ -82,7 +82,8 @@ impl Client {
     /// to the same monitor and run. The wrapper waits up to 2 seconds for
     /// that event to be sent before it returns. For an `Err` the event has
     /// the type name and `Display` text of the error and the stack of the
-    /// code that called the job; for a panic it has the stack of the panic.
+    /// code that called the job and the level `error`; for a panic it has
+    /// the stack of the panic and the level `fatal`.
     /// A panic that the closure passes on with `std::panic::resume_unwind`,
     /// such as the panic of a thread it joined, has no stack of its own on
     /// this thread: its event has the stack of the code that called the job.

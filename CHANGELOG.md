@@ -52,6 +52,11 @@ old group stops receiving events and can be resolved.
   with `debug = "line-tables-only"`, where function names have no module path, an include
   entry for a whole crate matches by the crate's directory in the cargo registry.
 
+### Changed
+
+- The event of a job that panicked has the level `fatal`. It was `error`, the same as a
+  job that returned an `Err`. An alert rule on `level: [fatal]` now matches job panics.
+
 ### Fixed
 
 - A job that caught a panic itself and then failed with another panic passed on by

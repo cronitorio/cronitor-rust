@@ -467,6 +467,12 @@ impl Client {
                 return None;
             }
             let rules = stack::Rules::new(&self.config);
+            // A panic was not handled by the job: it ends the thread unless
+            // something above the job catches it.
+            let level = match failure {
+                Failure::Error(_) => Level::Error,
+                Failure::Panic(_) => Level::Fatal,
+            };
             let (module, name, frames) = match failure {
                 Failure::Error(type_name) => {
                     let (module, name) = match unboxed(type_name) {
@@ -486,8 +492,7 @@ impl Client {
             };
             let values = [exception_value(name, module, text, Mechanism::JOB, frames)];
             let options = CaptureOptions::new().series(series);
-            let (event_id, mut event) =
-                self.base_event(options, Level::Error, Some((monitor, env)));
+            let (event_id, mut event) = self.base_event(options, level, Some((monitor, env)));
             event.insert("exception".into(), json!({"values": values}));
             let event_id = self.submit(event_id, event)?;
             remember_captured(text);

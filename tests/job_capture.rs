@@ -134,6 +134,7 @@ fn a_panicking_job_sends_the_stack_of_the_panic_and_resumes_it() {
     assert_eq!(events.len(), 1);
     let values = events[0]["exception"]["values"].as_array().unwrap();
     assert_eq!(values.len(), 1);
+    assert_eq!(events[0]["level"], "fatal");
     assert_eq!(values[0]["type"], "panic");
     assert_eq!(values[0]["value"], "kaboom");
     assert_eq!(

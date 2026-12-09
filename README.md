@@ -195,7 +195,7 @@ Queued events are sent by a background thread that does not outlive the process.
 
 #### Errors inside `Client::job`
 
-When a job returns an `Err` or panics, the `fail` ping is sent first and an unhandled error event follows, bound to the same monitor and run series. For an `Err` the event has the error's type name and `Display` text and the stack of the code that called the job; for a panic it has the panic message and the stack at the panic. The job then waits up to 2 seconds for the event to be sent, so it is not lost if the process exits right after, and returns the error or resumes the panic unchanged. Without an ingest key the job does nothing new.
+When a job returns an `Err` or panics, the `fail` ping is sent first and an unhandled error event follows, bound to the same monitor and run series. For an `Err` the event has the error's type name and `Display` text and the stack of the code that called the job, with the level `error`; for a panic it has the panic message and the stack at the panic, with the level `fatal`. The job then waits up to 2 seconds for the event to be sent, so it is not lost if the process exits right after, and returns the error or resumes the panic unchanged. Without an ingest key the job does nothing new.
 
 Auto-capture is on by default. Turn it off for the client or for one job:
 
