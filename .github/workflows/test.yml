@@ -82,6 +82,32 @@ jobs:
       - name: Run tests
         run: cargo test --locked ${{ matrix.flags }}
 
+  # The stack of an event depends on the build profile: an optimized build
+  # inlines functions, and without debug information it has no file names.
+  release:
+    name: test --release (debug = ${{ matrix.debug }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        debug: ["none", "line-tables-only"]
+    env:
+      CARGO_PROFILE_RELEASE_DEBUG: ${{ matrix.debug }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Set up Rust stable
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.debug }}
+      - name: Run tests
+        run: cargo test --locked --release
+
   package:
     name: cargo package
     runs-on: ubuntu-latest

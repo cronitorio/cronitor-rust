@@ -2,6 +2,7 @@ mod common;
 
 use std::time::{Duration, Instant};
 
+use common::Build;
 use cronitor::{CaptureOptions, Client, Config, Level};
 use httpmock::prelude::*;
 use serde_json::{json, Value};
@@ -415,23 +416,35 @@ fn capture_error_sends_the_chain_oldest_first_with_the_call_site_stack() {
             .contains("capture_error_sends_the_chain"),
         "the newest frame is the caller: {functions:?}"
     );
-    assert_eq!(call_site["module"], "capture");
-    assert_eq!(call_site["filename"], "tests/capture.rs");
-    let abs_path = std::path::Path::new(call_site["abs_path"].as_str().unwrap());
-    assert!(abs_path.is_absolute(), "{abs_path:?}");
-    assert!(abs_path.ends_with("tests/capture.rs"), "{abs_path:?}");
     assert_eq!(call_site["in_app"], true);
-    assert!(call_site["lineno"].as_u64().unwrap() > 1);
-    assert!(
-        call_site["context_line"]
-            .as_str()
-            .unwrap()
-            .contains("client.capture_error(&error"),
-        "{call_site}"
-    );
-    assert_eq!(call_site["pre_context"].as_array().unwrap().len(), 5);
-    assert_eq!(call_site["post_context"].as_array().unwrap().len(), 5);
     assert!(call_site.get("vars").is_none());
+    let build = common::build();
+    if build == Build::Lines {
+        // the functions of such a build have names without a path
+        assert!(call_site.get("module").is_none(), "{call_site}");
+    } else {
+        assert_eq!(call_site["module"], "capture");
+    }
+    if build == Build::Bare {
+        for key in ["filename", "abs_path", "lineno", "context_line"] {
+            assert!(call_site.get(key).is_none(), "{key} in {call_site}");
+        }
+    } else {
+        assert_eq!(call_site["filename"], "tests/capture.rs");
+        let abs_path = std::path::Path::new(call_site["abs_path"].as_str().unwrap());
+        assert!(abs_path.is_absolute(), "{abs_path:?}");
+        assert!(abs_path.ends_with("tests/capture.rs"), "{abs_path:?}");
+        assert!(call_site["lineno"].as_u64().unwrap() > 1);
+        assert!(
+            call_site["context_line"]
+                .as_str()
+                .unwrap()
+                .contains("client.capture_error(&error"),
+            "{call_site}"
+        );
+        assert_eq!(call_site["pre_context"].as_array().unwrap().len(), 5);
+        assert_eq!(call_site["post_context"].as_array().unwrap().len(), 5);
+    }
     assert!(frames.iter().any(|f| f["in_app"] == false), "{functions:?}");
 }
 
@@ -459,11 +472,19 @@ fn frames_have_normalized_function_names_and_the_raw_name_beside_them() {
         .iter()
         .map(|f| f["function"].as_str().unwrap())
         .collect();
-    let caller = frames
-        .iter()
-        .find(|f| f["function"] == "capture::report")
-        .unwrap_or_else(|| panic!("no frame is named capture::report: {functions:?}"));
-    assert_eq!(caller["module"], "capture");
+    if common::build() == Build::Lines {
+        // with line tables only, the compiler's name is `report<capture::DiskFull>`
+        let caller = frames.iter().find(|f| f["function"] == "report");
+        let caller = caller.unwrap_or_else(|| panic!("no frame is named report: {functions:?}"));
+        assert_eq!(caller["raw_function"], "report<capture::DiskFull>");
+        assert_eq!(caller["filename"], "tests/capture.rs");
+    } else {
+        let caller = frames
+            .iter()
+            .find(|f| f["function"] == "capture::report")
+            .unwrap_or_else(|| panic!("no frame is named capture::report: {functions:?}"));
+        assert_eq!(caller["module"], "capture");
+    }
     let mut raw_names = 0;
     for frame in frames {
         let function = frame["function"].as_str().unwrap();
@@ -497,12 +518,18 @@ fn in_app_include_and_exclude_decide_which_frames_are_the_applications() {
             .with_ingest_key(key)
             .with_ingest_url(server.base_url())
     };
+    // with line tables only, a function is `report`, not `capture::generated::report`
+    let lines = common::build() == Build::Lines;
+    let short = |function: &str| function.rsplit("::").next().unwrap().to_string();
     let in_app = |event: &Value, function: &str| -> Vec<bool> {
         event["exception"]["values"][0]["stacktrace"]["frames"]
             .as_array()
             .unwrap()
             .iter()
-            .filter(|f| f["function"].as_str().unwrap().starts_with(function))
+            .filter(|f| {
+                let name = f["function"].as_str().unwrap();
+                name.starts_with(function) || lines && name == short(function)
+            })
             .map(|f| f["in_app"].as_bool().unwrap())
             .collect()
     };
@@ -527,13 +554,21 @@ fn in_app_include_and_exclude_decide_which_frames_are_the_applications() {
     generated::report(&client);
     assert!(client.flush(FLUSH));
     let event = &common::events(other)[0];
-    assert_eq!(in_app(event, "capture::generated::report"), [false]);
+    // a name without a path is in no module that could be excluded
+    assert_eq!(in_app(event, "capture::generated::report"), [lines]);
     let harness = in_app(event, "test::");
     assert!(
         !harness.is_empty() && !harness.contains(&false),
         "{harness:?}"
     );
-    assert!(in_app(event, "capture::in_app_include_and_exclude").contains(&true));
+    let test = "capture::in_app_include_and_exclude_decide_which_frames_are_the_applications";
+    let in_test = if common::build() == Build::Bare {
+        // the test function is folded into the call of its closure
+        in_app(event, &format!("<{test}::{{closure}} as "))
+    } else {
+        in_app(event, test)
+    };
+    assert!(in_test.contains(&true), "{in_test:?}");
 }
 
 #[test]

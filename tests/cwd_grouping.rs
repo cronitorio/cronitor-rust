@@ -70,11 +70,18 @@ fn an_error_has_the_same_grouping_parts_from_every_working_directory() {
     let events = common::events(key);
     assert_eq!(events.len(), directories.len());
     let parts = grouping_parts(&events[0]);
+    // With line tables only, a function has a name without a path and so no
+    // module: the location is the file, which must not depend on the
+    // directory either.
+    let location = match common::build() {
+        common::Build::Lines => "tests/cwd_grouping.rs",
+        common::Build::Debug | common::Build::Bare => "cwd_grouping",
+    };
     assert!(
         parts
             .iter()
-            .any(|(location, function)| location == "cwd_grouping" && function.contains("report")),
-        "the caller is in-app and has its module: {parts:?}"
+            .any(|(at, function)| at == location && function.contains("report")),
+        "the caller is in-app at {location}: {parts:?}"
     );
     for (event, directory) in events.iter().zip(&directories) {
         assert_eq!(grouping_parts(event), parts, "from {directory:?}");

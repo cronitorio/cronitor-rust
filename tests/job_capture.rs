@@ -5,6 +5,7 @@ use std::panic::{self, AssertUnwindSafe};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use common::Build;
 use cronitor::{CaptureOptions, Client, Config, JobOptions};
 use httpmock::prelude::*;
 use serde_json::{json, Value};
@@ -148,18 +149,31 @@ fn a_panicking_job_sends_the_stack_of_the_panic_and_resumes_it() {
         .rfind(|f| f["in_app"] == true)
         .expect("an application frame");
     let function = panicked["function"].as_str().unwrap();
+    let test = "a_panicking_job_sends_the_stack_of_the_panic";
+    let build = common::build();
     assert!(
-        function.contains("a_panicking_job_sends_the_stack_of_the_panic")
-            && function.contains("closure"),
+        match build {
+            Build::Debug => function.contains(test) && function.contains("closure"),
+            // a function of such a build has a name without a path
+            Build::Lines => function == "{closure}",
+            // the job closure and the test are folded into one function
+            Build::Bare => function.contains(test),
+        },
         "the newest application frame is the job closure: {functions:?}"
     );
-    assert!(
-        panicked["context_line"]
-            .as_str()
-            .unwrap()
-            .contains("panic!(\"kaboom\")"),
-        "{panicked}"
-    );
+    if build == Build::Bare {
+        assert!(panicked.get("filename").is_none(), "{panicked}");
+        assert!(panicked.get("context_line").is_none(), "{panicked}");
+    } else {
+        assert_eq!(panicked["filename"], "tests/job_capture.rs");
+        assert!(
+            panicked["context_line"]
+                .as_str()
+                .unwrap()
+                .contains("panic!(\"kaboom\")"),
+            "{panicked}"
+        );
+    }
     for hidden in [
         "cronitor::",
         "core::panicking::",

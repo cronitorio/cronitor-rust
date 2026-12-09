@@ -162,7 +162,7 @@ impl Rules {
         match module_of(function) {
             Some(module) => {
                 let krate = module.split("::").next().unwrap_or_default();
-                !is_library_crate(krate) && !function.contains(" as core::ops::function::")
+                !is_library_crate(krate)
             }
             None => path.is_some_and(|path| path.ends_with(".rs")),
         }
@@ -895,9 +895,15 @@ mod tests {
                 None,
                 false,
             ),
+            // an optimized build folds the closure into the call of it
             (
                 "<myapp::main::{closure#0} as core::ops::function::FnOnce<()>>::call_once",
                 None,
+                true,
+            ),
+            (
+                "<myapp::main::{closure#0} as core::ops::function::FnOnce<()>>::call_once",
+                Some("/rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs"),
                 false,
             ),
             // not a Rust path: the file decides
