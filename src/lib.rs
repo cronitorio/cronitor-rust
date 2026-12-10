@@ -37,6 +37,18 @@
 //! }
 //! client.flush(Duration::from_secs(2));
 //! ```
+//!
+//! An ingest key alone sends both error events and telemetry pings: pings
+//! are sent with the API key when one is set, and with the ingest key
+//! otherwise. Syncing monitors and every call to the REST API need an API
+//! key.
+//!
+//! # Hosts
+//!
+//! Pings and error events go to [`Config::ingest_url`], by default
+//! `https://ingest.monitor.io`. EU accounts set it to
+//! `https://eu.ingest.monitor.io`. When a host does not answer, the request
+//! goes to the next host of the region: see [`Config::with_ingest_url`].
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -49,6 +61,7 @@ mod config;
 mod data;
 mod error;
 mod error_api;
+mod hosts;
 mod http;
 mod ingest;
 mod job;

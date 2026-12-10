@@ -40,15 +40,32 @@ impl Client {
     ) -> Result<Response> {
         // Pings and API calls run on the caller's thread: mark them so the
         // logging integrations ignore the HTTP client's lines about them.
-        with_in_sdk(|| self.send_attempts(request, body, retries))
+        with_in_sdk(|| read(self.send_attempts(request, body, retries, true)?))
     }
 
+    /// Send the ping that `request` builds for a host to each of the
+    /// client's ping hosts in turn, until one answers. A 5xx response is
+    /// retried as in [`Client::send`]. A connection error is retried only
+    /// when there is one host: with more, each host gets the ping once.
+    pub(crate) fn send_ping(&self, request: impl Fn(&str) -> ureq::Request) -> Result<Response> {
+        let one_host = self.ping_hosts.len() == 1;
+        with_in_sdk(|| {
+            let response = self.fallback.walk(&self.ping_hosts, |host| {
+                self.send_attempts(request(host), None, MAX_RETRIES, one_host)
+            })?;
+            read(response)
+        })
+    }
+
+    /// The response to `request`, of any status. `retry_unanswered` says
+    /// whether a connection error is retried like a 5xx response.
     fn send_attempts(
         &self,
         request: ureq::Request,
         body: Option<&str>,
         retries: u32,
-    ) -> Result<Response> {
+        retry_unanswered: bool,
+    ) -> Result<ureq::Response, Box<ureq::Error>> {
         let request = request.set("User-Agent", USER_AGENT);
         let mut attempt = 0;
         loop {
@@ -57,16 +74,16 @@ impl Client {
                 None => request.clone().call(),
             };
             let retryable = match result {
-                Ok(resp) => return read(resp),
+                Ok(resp) => return Ok(resp),
                 Err(ureq::Error::Status(code, resp)) => {
                     if code < 500 || attempt >= retries {
-                        return read(resp);
+                        return Ok(resp);
                     }
                     format!("HTTP {code}")
                 }
                 Err(err @ ureq::Error::Transport(_)) => {
-                    if attempt >= retries {
-                        return Err(err.into());
+                    if !retry_unanswered || attempt >= retries {
+                        return Err(Box::new(err));
                     }
                     describe_transport(&err)
                 }
@@ -88,7 +105,8 @@ fn read(resp: ureq::Response) -> Result<Response> {
     Ok(Response { status, body })
 }
 
-/// What went wrong with a request, without its URL: ping URLs hold the API key.
+/// What went wrong with a request, without its URL: ping URLs hold the API
+/// key or the ingest key.
 pub(crate) fn describe_transport(err: &ureq::Error) -> String {
     match err {
         ureq::Error::Transport(transport) => transport.kind().to_string(),

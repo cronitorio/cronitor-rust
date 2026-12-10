@@ -69,7 +69,7 @@ pub(crate) fn with_in_sdk<R>(f: impl FnOnce() -> R) -> R {
 
 /// True when `target` belongs to this crate (`cronitor` or `cronitor::*`)
 /// or to its HTTP client (`ureq`, `ureq::*`), whose debug lines hold the
-/// request URL, and a ping URL holds the API key.
+/// request URL, and a ping URL holds the API key or the ingest key.
 #[cfg(any(feature = "tracing", feature = "log"))]
 pub(crate) fn is_sdk_target(target: &str) -> bool {
     ["cronitor", "ureq"].iter().any(|name| {
