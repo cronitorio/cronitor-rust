@@ -23,6 +23,10 @@ include = [
     "/LICENSE",
 ]
 
+[package.metadata.docs.rs]
+# document the optional integrations too
+all-features = true
+
 [lib]
 name = "cronitor"
 
