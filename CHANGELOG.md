@@ -25,9 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `DEFAULT_PING_BASE_URL` is `https://ingest.monitor.io/p`. EU accounts set the ingest URL to
   `https://eu.ingest.monitor.io`; `https://eu.cronitor.link` still works and is treated the
   same.
-- A ping that gets no connection to one of Cronitor's hosts is retried with backoff only on
-  the last host; before that it goes to the next host at once. Retries of `5xx` responses,
-  and of a ping to any other ingest URL, are unchanged.
+- A ping that gets no connection to one of Cronitor's hosts is no longer retried on that
+  host: it goes to the next host at once, and it fails when none of them answers, after one
+  request to each. Retries of `5xx` responses, and all retries of a ping to any other ingest
+  URL, are unchanged.
 - The error that `Monitor::ping` logs without a key names both keys.
 - A failed ping that `Client::job` logs has `<key>` in place of the API key or ingest key
   (it was `<api key>`).

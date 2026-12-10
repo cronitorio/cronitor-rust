@@ -67,8 +67,7 @@ pub(crate) struct Fallback(Mutex<Option<(String, Instant)>>);
 impl Fallback {
     /// Call `send` with each of `hosts` in turn until one answers, and
     /// return what that call returned, or the error of the last host when
-    /// none answered. `hosts` is not empty. `send` is also told whether
-    /// another host follows.
+    /// none answered. `hosts` is not empty.
     ///
     /// A host answered when `send` returned a response of any status. For 5
     /// minutes after a host other than the first one answered, a walk of a
@@ -76,7 +75,7 @@ impl Fallback {
     pub(crate) fn walk<T>(
         &self,
         hosts: &[String],
-        mut send: impl FnMut(&str, bool) -> Result<T, Box<ureq::Error>>,
+        mut send: impl FnMut(&str) -> Result<T, Box<ureq::Error>>,
     ) -> Result<T, Box<ureq::Error>> {
         let remembered = self.remembered(hosts);
         let mut order: Vec<usize> = (0..hosts.len()).collect();
@@ -87,10 +86,9 @@ impl Fallback {
         loop {
             let at = order[tried];
             let host = &hosts[at];
-            let has_next = tried + 1 < order.len();
-            match send(host, has_next) {
+            match send(host) {
                 Err(err) if matches!(*err, ureq::Error::Transport(_)) => {
-                    if !has_next {
+                    if tried + 1 == order.len() {
                         return Err(err);
                     }
                     log::debug!(
@@ -162,13 +160,12 @@ mod tests {
         (url, connections)
     }
 
-    /// A client with the default configuration that sends its pings to `hosts`.
-    fn client_with_ping_hosts(hosts: Vec<String>) -> Client {
+    /// A client with the default configuration, before its pings are sent
+    /// to local hosts.
+    fn client() -> Client {
         let config = Config::new().with_api_key("key").with_panic_hook(false);
-        let mut client =
-            Client::new(config).with_retry_backoff(std::time::Duration::from_millis(1));
+        let client = Client::new(config).with_retry_backoff(std::time::Duration::from_millis(1));
         assert_eq!(client.ping_hosts, US);
-        client.ping_hosts = hosts;
         client
     }
 
@@ -194,7 +191,7 @@ mod tests {
     }
 
     #[test]
-    fn a_ping_goes_on_to_the_host_that_answers_and_starts_there_next_time() {
+    fn a_ping_goes_to_each_host_once_and_starts_at_the_one_that_answered() {
         let (silent, connections) = silent_host();
         let server = MockServer::start();
         let pings = server.mock(|when, then| {
@@ -203,15 +200,25 @@ mod tests {
                 .query_param("state", "run");
             then.status(200);
         });
-        let client = client_with_ping_hosts(vec![REFUSING.to_string(), silent, server.base_url()]);
-        let monitor = client.monitor("nightly");
+        let mut client = client();
+        let ping = |client: &Client| {
+            client
+                .monitor("nightly")
+                .ping(PingOptions::new().state(State::Run))
+        };
 
-        monitor.ping(PingOptions::new().state(State::Run)).unwrap();
+        client.ping_hosts = vec![REFUSING.to_string(), silent.clone()];
+        let err = ping(&client).unwrap_err();
+        assert!(matches!(err, Error::Http(_)), "{err:?}");
         assert_eq!(connections.load(Ordering::SeqCst), 1);
+
+        client.ping_hosts = vec![REFUSING.to_string(), silent, server.base_url()];
+        ping(&client).unwrap();
+        assert_eq!(connections.load(Ordering::SeqCst), 2);
         pings.assert_hits(1);
 
-        monitor.ping(PingOptions::new().state(State::Run)).unwrap();
-        assert_eq!(connections.load(Ordering::SeqCst), 1);
+        ping(&client).unwrap();
+        assert_eq!(connections.load(Ordering::SeqCst), 2);
         pings.assert_hits(2);
     }
 
@@ -227,7 +234,8 @@ mod tests {
             when.any_request();
             then.status(200);
         });
-        let client = client_with_ping_hosts(vec![first.base_url(), second.base_url()]);
+        let mut client = client();
+        client.ping_hosts = vec![first.base_url(), second.base_url()];
 
         let err = client
             .monitor("nightly")

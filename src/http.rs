@@ -46,11 +46,12 @@ impl Client {
     /// Send the ping that `request` builds for a host to each of the
     /// client's ping hosts in turn, until one answers. A 5xx response is
     /// retried as in [`Client::send`]. A connection error is retried only
-    /// on the last host: before that, the request goes to the next host.
+    /// when there is one host: with more, each host gets the ping once.
     pub(crate) fn send_ping(&self, request: impl Fn(&str) -> ureq::Request) -> Result<Response> {
+        let one_host = self.ping_hosts.len() == 1;
         with_in_sdk(|| {
-            let response = self.fallback.walk(&self.ping_hosts, |host, has_next| {
-                self.send_attempts(request(host), None, MAX_RETRIES, !has_next)
+            let response = self.fallback.walk(&self.ping_hosts, |host| {
+                self.send_attempts(request(host), None, MAX_RETRIES, one_host)
             })?;
             read(response)
         })

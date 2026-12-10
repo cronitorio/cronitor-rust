@@ -825,7 +825,7 @@ impl Worker {
         let Some(body) = gzip(&envelope) else {
             return false;
         };
-        let result = self.fallback.walk(&self.credentials.hosts, |host, _| {
+        let result = self.fallback.walk(&self.credentials.hosts, |host| {
             self.agent
                 .post(&format!("{host}/e"))
                 .timeout(self.timeout)

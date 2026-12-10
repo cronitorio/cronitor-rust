@@ -882,7 +882,7 @@ let client = Client::new(
 .with_monitor_api_url("http://127.0.0.1:8080/api/monitors");
 ```
 
-Requests are retried up to three times with exponential backoff on connection errors and `5xx` responses. A ping that gets no connection to one of Cronitor's hosts goes to the next host instead, and is retried on the last one. Per-monitor overrides for the API key, API version and environment are available through `Monitor::with_api_key`, `Monitor::with_api_version` and `Monitor::with_env`.
+Requests are retried up to three times with exponential backoff on connection errors and `5xx` responses. A ping to Cronitor's own hosts is the exception for connection errors: each host gets it once, and it fails when none of them answers. Per-monitor overrides for the API key, API version and environment are available through `Monitor::with_api_key`, `Monitor::with_api_version` and `Monitor::with_env`.
 
 The SDK prints no key: `{:?}` of `Config`, `Client` and `Monitor` shows `"[redacted]"`, and errors name the host only. Its HTTP client, `ureq`, logs every request at the `DEBUG` level of the `log` facade. For error events the ingest key goes in the `Authorization` header, which `ureq` hides in those lines, but the ping URL holds the API key (or, without one, the ingest key) and `ureq` prints it. Keep the `ureq` target at `INFO` or higher in your logger, for example `RUST_LOG=debug,ureq=info` with `env_logger`.
 
