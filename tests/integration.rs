@@ -13,7 +13,7 @@ use cronitor::{Client, Config, ListOptions, PingOptions, State};
 const NO_KEY: &str =
     "Set the CRONITOR_TEST_API_KEY environment variable to run the integration tests";
 
-/// A reserved monitor key for running ping tests against cronitor.link.
+/// A reserved monitor key for running ping tests against the default ingest host.
 const PING_TEST_KEY: &str = "d3x0c1";
 
 /// A client for the real API. Without a key the test fails: it was asked

@@ -11,7 +11,7 @@ fn config_new_has_spec_defaults() {
     assert_eq!(config.timeout(), Duration::from_secs(10));
     assert_eq!(config.config_path(), None);
     assert_eq!(config.ingest_key(), None);
-    assert_eq!(config.ingest_url(), "https://cronitor.link");
+    assert_eq!(config.ingest_url(), "https://ingest.monitor.io");
     assert_eq!(config.ingest_timeout(), Duration::from_secs(5));
     assert_eq!(config.release(), None);
     assert!(config.capture_exceptions());
@@ -63,7 +63,7 @@ fn ingest_url_gets_https_and_keeps_a_path_prefix() {
         "https://proxy.internal:8443/cronitor"
     );
     assert_eq!(url("http://127.0.0.1:9000"), "http://127.0.0.1:9000");
-    assert_eq!(url("  "), "https://cronitor.link");
+    assert_eq!(url("  "), "https://ingest.monitor.io");
 }
 
 #[test]

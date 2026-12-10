@@ -5,7 +5,7 @@ use crate::http::without_url;
 /// Errors returned by the Cronitor SDK.
 ///
 /// The `Display` and `Debug` forms never print the URL of a request: the URL
-/// of a ping holds the API key.
+/// of a ping holds the API key or the ingest key.
 #[derive(thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
@@ -44,7 +44,7 @@ pub enum Error {
     /// It prints the scheme, host and port of the request and what went
     /// wrong, and it has no [`source`](std::error::Error::source). The
     /// wrapped `ureq::Error` prints the whole URL, which for a ping holds the
-    /// API key: do not log it or send it anywhere as it is.
+    /// API key or the ingest key: do not log it or send it anywhere as it is.
     #[error("HTTP error: {}", without_url(.0))]
     Http(Box<ureq::Error>),
 

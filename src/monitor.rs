@@ -209,25 +209,41 @@ impl Monitor {
             .or_else(|| self.client.config.environment())
     }
 
+    /// The key that pings are sent with: the API key in effect, or without
+    /// one the client's ingest key.
+    pub(crate) fn ping_key(&self) -> Option<&str> {
+        let set = |key: &&str| !key.trim().is_empty();
+        self.api_key
+            .as_deref()
+            .filter(set)
+            .or_else(|| self.client.config.api_key().filter(set))
+            .or_else(|| self.client.config.ingest_key().map(str::trim).filter(set))
+    }
+
     /// Send a telemetry event.
     ///
-    /// If no API key is configured an error is logged and `Ok(())` is
-    /// returned without sending anything.
+    /// It is sent with the API key, or without one with the ingest key. If
+    /// neither is configured an error is logged and `Ok(())` is returned
+    /// without sending anything.
     pub fn ping(&self, options: PingOptions) -> Result<()> {
-        let Some(api_key) = self.api_key() else {
-            log_missing_api_key();
+        let Some(key) = self.ping_key() else {
+            log_missing_key(
+                "No API key or ingest key detected. Set CRONITOR_API_KEY or CRONITOR_INGEST_KEY (Config::with_api_key, Config::with_ingest_key or Monitor::with_api_key) to send pings.",
+            );
             return Ok(());
         };
-        let url = format!("{}/{}/{}", self.client.ping_base_url(), api_key, self.key);
-        let mut req = self
-            .client
-            .agent
-            .get(&url)
-            .timeout(self.client.config.ingest_timeout());
-        for (name, value) in options.params(self.env()) {
-            req = req.query(name, &value);
-        }
-        let resp = self.client.send(req, None)?;
+        let params = options.params(self.env());
+        let resp = self.client.send_ping(|host| {
+            let mut req = self
+                .client
+                .agent
+                .get(&format!("{host}/p/{key}/{}", self.key))
+                .timeout(self.client.config.ingest_timeout());
+            for (name, value) in &params {
+                req = req.query(name, value);
+            }
+            req
+        })?;
         if (200..300).contains(&resp.status) {
             Ok(())
         } else {
@@ -250,7 +266,9 @@ impl Monitor {
     /// returned without sending anything.
     pub fn pause(&self, hours: u32) -> Result<()> {
         let Some(api_key) = self.api_key() else {
-            log_missing_api_key();
+            log_missing_key(
+                "No API key detected. Set CRONITOR_API_KEY, Config::with_api_key or Monitor::with_api_key.",
+            );
             return Ok(());
         };
         let url = format!("{}/pause/{}", self.client.monitor_url(&self.key), hours);
@@ -354,10 +372,6 @@ fn machine_hostname() -> Option<String> {
 
 /// Logged as SDK work, so that the logging integrations do not turn it into
 /// an event for every ping.
-fn log_missing_api_key() {
-    with_in_sdk(|| {
-        log::error!(
-            "No API key detected. Set CRONITOR_API_KEY, Config::with_api_key or Monitor::with_api_key."
-        );
-    });
+fn log_missing_key(message: &str) {
+    with_in_sdk(|| log::error!("{message}"));
 }

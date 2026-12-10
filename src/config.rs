@@ -10,7 +10,7 @@ use crate::util::Secret;
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Default host for telemetry pings and error events.
-pub const DEFAULT_INGEST_URL: &str = "https://cronitor.link";
+pub const DEFAULT_INGEST_URL: &str = "https://ingest.monitor.io";
 
 /// Default timeout for each telemetry ping and each error envelope.
 pub const DEFAULT_INGEST_TIMEOUT: Duration = Duration::from_secs(5);
@@ -27,7 +27,7 @@ pub const DEFAULT_INGEST_TIMEOUT: Duration = Duration::from_secs(5);
 /// | `timeout`     | `CRONITOR_TIMEOUT` (seconds, default 10) |
 /// | `config_path` | `CRONITOR_CONFIG`      |
 /// | `ingest_key`  | `CRONITOR_INGEST_KEY`  |
-/// | `ingest_url`  | `CRONITOR_INGEST_URL` (default `https://cronitor.link`) |
+/// | `ingest_url`  | `CRONITOR_INGEST_URL` (default `https://ingest.monitor.io`) |
 /// | `ingest_timeout` | `CRONITOR_INGEST_TIMEOUT` (seconds, default 5) |
 /// | `release`     | `CRONITOR_RELEASE`     |
 ///
@@ -120,6 +120,8 @@ impl Config {
     }
 
     /// Set the API key used to authenticate pings and Monitor API calls.
+    /// Pings are sent with it when it is set, and with the ingest key
+    /// otherwise.
     pub fn with_api_key(mut self, api_key: impl Into<String>) -> Self {
         self.api_key = Some(Secret::new(api_key));
         self
@@ -151,15 +153,28 @@ impl Config {
 
     /// Set the ingest key of an Error App. Errors and messages are captured
     /// only when it is set. It is a bare key, not a URL or a DSN.
+    ///
+    /// An ingest key alone sends both error events and telemetry pings.
+    /// Syncing monitors and every call to the REST API need an API key
+    /// ([`Config::with_api_key`]).
     pub fn with_ingest_key(mut self, ingest_key: impl Into<String>) -> Self {
         self.ingest_key = Some(Secret::new(ingest_key));
         self
     }
 
     /// Set the host that telemetry pings and error events are sent to
-    /// (default `https://cronitor.link`; EU accounts use
-    /// `https://eu.cronitor.link`). A value without a scheme gets `https://`
-    /// and a path prefix is kept.
+    /// (default `https://ingest.monitor.io`). EU accounts use
+    /// `https://eu.ingest.monitor.io`; `https://eu.cronitor.link` still
+    /// works and is treated the same. A value without a scheme gets
+    /// `https://` and a path prefix is kept.
+    ///
+    /// When a host does not answer (DNS, connection or TLS failure, or a
+    /// timeout), the request goes to the next host of the region at once:
+    /// `ingest.monitor.io`, `cronitor.link`, then for pings `cronitor.io`;
+    /// in the EU `eu.ingest.monitor.io`, then `eu.cronitor.link`. A host
+    /// that answered after an earlier one did not is tried first for the
+    /// next 5 minutes, before the others in the same order. Any other ingest URL, such as a proxy, is the only
+    /// host that is tried.
     pub fn with_ingest_url(mut self, ingest_url: impl AsRef<str>) -> Self {
         self.ingest_url = normalize_ingest_url(ingest_url.as_ref());
         self
