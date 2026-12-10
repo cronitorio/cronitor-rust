@@ -30,7 +30,9 @@ cronitor-sdk = "3"
 
 The package is published as `cronitor-sdk` but the library is named `cronitor`, so import it as `use cronitor::...`.
 
-The crate requires Rust 1.75 or later. The API is blocking; from an async runtime call it through `tokio::task::spawn_blocking` (or your runtime's equivalent):
+The crate requires Rust 1.75 or later. That is tested with the dependency versions in this repository's `Cargo.lock`. Cargo 1.75 does not look at the compiler version when it picks dependency versions, so a new project on an old compiler can get dependencies that need a newer one (on 1.75, `icu_collections` 2.x fails to build: it needs the 2024 edition). If a dependency fails for that reason, pin it to the version in this repository's `Cargo.lock` with `cargo update -p <crate> --precise <version>`.
+
+The API is blocking; from an async runtime call it through `tokio::task::spawn_blocking` (or your runtime's equivalent):
 
 ```rust
 let client = cronitor::Client::from_env();
@@ -50,6 +52,8 @@ If your application enables `rustls`'s `ring` feature and calls `rustls::ClientC
 #### Manual Integration
 
 `Client::job` is a lightweight way to monitor any background task regardless of how it is executed. It sends telemetry events before calling your closure and after it returns. If your closure returns an `Err` (or panics) a `fail` event is sent, and the result (or panic) is passed back to you unchanged.
+
+A process that ends without unwinding sends no `fail` event: a binary built with `panic = "abort"`, a panic during another panic, `std::process::abort`, `std::process::exit` inside the closure, or a signal that kills the process. Cronitor then has a `run` event with no end for that job.
 
 ```rust
 use cronitor::{Client, Config};
@@ -189,7 +193,16 @@ let client = Client::new(config);
 
 A build with `debug = "line-tables-only"` names functions without their module path. There an entry for a whole crate (`"mylib"`) still includes the crate when it comes from the cargo registry or from git, because its files are in a directory of that name; an entry for a module (`"myapp::generated"`) matches nothing.
 
-Stack frames need debug information: build with `debug = true` or `debug = "line-tables-only"` in your release profile to get file names and line numbers.
+What a stack frame has depends on the build profile:
+
+| build | frames have | in-app is decided by |
+|-------|-------------|----------------------|
+| `debug = true` (the `dev` profile) | function with its module, file, line, source lines | file, then crate |
+| release with `debug = "line-tables-only"` | function without its module, file, line, source lines | file |
+| release without debug information | function with its module; inlined functions are missing | crate |
+| `strip = true` | nothing | no stack is sent: the error is grouped by its type and message |
+
+For file names and line numbers in a release build, set `debug = "line-tables-only"` (or `debug = true`) in your release profile. The same error is in a different group for each of these builds, because the frames differ.
 
 Queued events are sent by a background thread that does not outlive the process. Call `client.flush(Duration::from_secs(2))` before the process exits, for example at the end of `main` or of a serverless handler. It returns `true` when every event queued since the last `flush` was sent in time and accepted by Cronitor, and `false` when the timeout passed first or an event was lost (rate limited, rejected, not delivered, or dropped because the queue was full).
 

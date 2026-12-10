@@ -86,7 +86,7 @@ impl ErrorGroupListOptions {
         self.filter("env", env)
     }
 
-    /// Only errors with this status, e.g. `unresolved`, `resolved` or `ignored`.
+    /// Only errors with this status: `open`, `resolved` or `ignored`.
     pub fn status(self, status: impl Into<String>) -> Self {
         self.filter("status", status)
     }

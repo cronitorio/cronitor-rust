@@ -409,8 +409,18 @@ impl Client {
     /// it is named after the type or enum variant that its `Debug` form
     /// starts with (`ParseIntError { kind: InvalidDigit }`), and `Error`
     /// when that form starts with anything else, such as the words of a
-    /// message. Pass a boxed or `anyhow` error as
-    /// `client.capture_error(&*error, ...)` or `error.as_ref()`.
+    /// message. Pass a boxed or `anyhow` error as `&*error`:
+    ///
+    /// ```
+    /// use cronitor::{CaptureOptions, Client, Config};
+    ///
+    /// let client = Client::new(Config::new());
+    /// let error: Box<dyn std::error::Error + Send + Sync> = "disk full".into();
+    /// client.capture_error(&*error, CaptureOptions::new());
+    /// ```
+    ///
+    /// (`error.as_ref()` does not compile for an `anyhow::Error`, which has
+    /// more than one `AsRef`.)
     ///
     /// The event is sent from a background thread; this call never blocks on
     /// the network and never panics. The stack is only recorded here: the
