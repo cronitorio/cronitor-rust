@@ -312,7 +312,7 @@ tokio::task::spawn_blocking(move || {
 
 #### Global panic capture
 
-Creating a client with `Client::new` (including `Client::from_env()` and `Client::default()`) installs a process-wide panic hook automatically:
+Since 3.1.0, creating a client with `Client::new` (including `Client::from_env()` and `Client::default()`) installs a process-wide panic hook by default. Turn it off with `Config::with_panic_hook(false)` (below).
 
 ```rust
 let client = cronitor::Client::from_env();
