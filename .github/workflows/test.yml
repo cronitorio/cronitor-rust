@@ -121,8 +121,15 @@ jobs:
           rustup toolchain install stable --profile minimal --no-self-update
           rustup default stable
       - uses: Swatinem/rust-cache@v2
+      # Only what a user of the crate needs: no CI or cargo configuration.
       - name: List the packaged files
-        run: cargo package --locked --list
+        run: |
+          files=$(cargo package --locked --list)
+          echo "${files}"
+          if echo "${files}" | grep -E '^\.(github|cargo)/|^\.gitignore$'; then
+            echo "These files are not for the published crate: see include in Cargo.toml"
+            exit 1
+          fi
       # Builds the crate from the packaged files, as crates.io users get it.
       - name: Package and verify
         run: cargo package --locked

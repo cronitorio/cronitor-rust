@@ -11,6 +11,17 @@ documentation = "https://docs.rs/cronitor-sdk"
 readme = "README.md"
 keywords = ["cronitor", "monitoring", "cron", "heartbeat", "error-tracking"]
 categories = ["development-tools", "web-programming::http-client"]
+# What is published. The tests are in it because the unit tests read
+# tests/fixtures. CI and cargo configuration are not.
+include = [
+    "/src/**",
+    "/tests/**",
+    "/Cargo.toml",
+    "/Cargo.lock",
+    "/README.md",
+    "/CHANGELOG.md",
+    "/LICENSE",
+]
 
 [lib]
 name = "cronitor"

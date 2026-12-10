@@ -85,6 +85,8 @@ old group stops receiving events and can be resolved.
   and the crate-level docs now mention error tracking; the README says that Rust 1.75 needs
   the dependency versions of the committed `Cargo.lock`, that a process which aborts sends
   no `fail` ping, and what each build profile gives a stack frame.
+- The published crate no longer contains `.github/`, `.cargo/config.toml` and
+  `.gitignore`.
 - Envelopes are sent with `User-Agent: cronitor-rust/<version>`, as pings and API calls
   are. They were sent with `cronitor-rust` and no version.
 - The API key is no longer printed by the SDK's own types. `Error::Http`, which a failed
