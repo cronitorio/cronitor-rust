@@ -16,6 +16,7 @@ fn config_new_has_spec_defaults() {
     assert_eq!(config.release(), None);
     assert!(config.capture_exceptions());
     assert!(!config.send_default_pii());
+    assert!(config.panic_hook());
 }
 
 #[test]
@@ -26,7 +27,8 @@ fn config_builders_set_the_ingest_settings() {
         .with_ingest_timeout(Duration::from_millis(1500))
         .with_release("2.4.1")
         .with_capture_exceptions(false)
-        .with_send_default_pii(true);
+        .with_send_default_pii(true)
+        .with_panic_hook(false);
     assert_eq!(
         config.ingest_key(),
         Some("0123456789abcdef0123456789abcdef")
@@ -36,6 +38,7 @@ fn config_builders_set_the_ingest_settings() {
     assert_eq!(config.release(), Some("2.4.1"));
     assert!(!config.capture_exceptions());
     assert!(config.send_default_pii());
+    assert!(!config.panic_hook());
 }
 
 #[test]
@@ -116,6 +119,7 @@ fn config_from_env_reads_cronitor_variables() {
     assert_eq!(config.ingest_url(), "https://eu.cronitor.link");
     assert_eq!(config.ingest_timeout(), Duration::from_millis(2500));
     assert_eq!(config.release(), Some("2.4.1"));
+    assert!(config.panic_hook());
 
     for bad in ["abc", "0", "-3", "nan", "inf", "1e400", ""] {
         std::env::set_var("CRONITOR_INGEST_TIMEOUT", bad);

@@ -18,7 +18,7 @@ thread_local! {
     static IN_SDK: Cell<usize> = const { Cell::new(0) };
 }
 
-/// True while the SDK is formatting a user value inside an internal `catch_unwind`.
+/// True while the SDK is inside an internal `catch_unwind` (such as capture or formatting).
 pub(crate) fn in_sdk_formatting() -> bool {
     IN_SDK_FORMATTING.try_with(Cell::get).unwrap_or(0) > 0
 }

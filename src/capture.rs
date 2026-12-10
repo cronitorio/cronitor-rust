@@ -163,11 +163,26 @@ struct JobFrame {
     captured: Vec<u64>,
 }
 
-static PANIC_CLIENT: OnceLock<Mutex<Option<Client>>> = OnceLock::new();
+enum PanicClient {
+    Unset,
+    Default(Client),
+    Explicit(Client),
+}
+
+impl PanicClient {
+    fn client(&self) -> Option<&Client> {
+        match self {
+            PanicClient::Unset => None,
+            PanicClient::Default(client) | PanicClient::Explicit(client) => Some(client),
+        }
+    }
+}
+
+static PANIC_CLIENT: OnceLock<Mutex<PanicClient>> = OnceLock::new();
 static ACTIVE_HOOK: OnceLock<Mutex<Option<Weak<()>>>> = OnceLock::new();
 
-fn panic_client() -> &'static Mutex<Option<Client>> {
-    PANIC_CLIENT.get_or_init(|| Mutex::new(None))
+fn panic_client() -> &'static Mutex<PanicClient> {
+    PANIC_CLIENT.get_or_init(|| Mutex::new(PanicClient::Unset))
 }
 
 fn active_hook() -> &'static Mutex<Option<Weak<()>>> {
@@ -228,6 +243,27 @@ impl Drop for JobGuard {
             let _ = JOBS.try_with(|jobs| jobs.try_borrow_mut().map(|mut jobs| jobs.pop()));
         }
     }
+}
+
+/// Register `client` as the default panic hook client and ensure the hook is
+/// installed, unless the current thread is panicking. An explicit
+/// [`Client::install_panic_hook`] call always wins and keeps winning.
+pub(crate) fn install_default_panic_hook(client: &Client) {
+    if thread::panicking() {
+        return;
+    }
+    let _previous = {
+        let mut slot = panic_client().lock().unwrap_or_else(|e| e.into_inner());
+        if matches!(*slot, PanicClient::Explicit(_)) {
+            None
+        } else {
+            Some(std::mem::replace(
+                &mut *slot,
+                PanicClient::Default(client.clone()),
+            ))
+        }
+    };
+    ensure_panic_hook();
 }
 
 /// Chain our panic hook before the previously installed hook when no
@@ -297,7 +333,9 @@ fn on_panic_inner(payload: &(dyn std::any::Any + Send)) {
     let client = panic_client()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .clone();
+        .client()
+        .cloned()
+        .filter(|client| client.transport.is_ready());
     let (in_job, job_wants_stack) = JOBS
         .try_with(|jobs| {
             jobs.try_borrow()
@@ -312,24 +350,22 @@ fn on_panic_inner(payload: &(dyn std::any::Any + Send)) {
     let backtrace = Backtrace::force_capture();
     let mut sent = false;
     if let Some(client) = client {
-        if client.transport.is_ready() {
-            let message = panic_payload_message(payload, in_job);
-            let frames = stack::frames(&backtrace, true);
-            let values = [exception_value(
-                "panic",
-                None,
-                &message,
-                Mechanism::PANIC,
-                frames,
-            )];
-            let (event_id, mut event) =
-                client.base_event(CaptureOptions::new(), Level::Fatal, None, false);
-            event.insert("exception".into(), json!({"values": values}));
-            if client.submit(event_id, event).is_some() {
-                remember_captured(&message);
-                sent = true;
-                client.transport.flush(JOB_FLUSH_TIMEOUT);
-            }
+        let message = panic_payload_message(payload, in_job);
+        let frames = stack::frames(&backtrace, true);
+        let values = [exception_value(
+            "panic",
+            None,
+            &message,
+            Mechanism::PANIC,
+            frames,
+        )];
+        let (event_id, mut event) =
+            client.base_event(CaptureOptions::new(), Level::Fatal, None, false);
+        event.insert("exception".into(), json!({"values": values}));
+        if client.submit(event_id, event).is_some() {
+            remember_captured(&message);
+            sent = true;
+            client.transport.flush(JOB_FLUSH_TIMEOUT);
         }
     }
     if !sent && job_wants_stack {
@@ -449,14 +485,28 @@ pub(crate) enum Failure {
 }
 
 impl Client {
-    /// Install a process-wide panic hook that captures panics with this client.
+    /// Explicitly install the process-wide panic hook for this client.
     ///
+    /// [`Client::new`] installs the panic hook automatically by default (see
+    /// [`crate::Config::with_panic_hook`]). Call this method to choose which
+    /// client receives panics when multiple clients exist, or to re-arm the
+    /// hook after another library replaced it.
+    ///
+    /// An explicit `install_panic_hook` call always wins over clients created
+    /// with [`Client::new`] and keeps winning across subsequent `Client::new`
+    /// calls until another explicit `install_panic_hook` call replaces it.
     /// The hook is chained before the previously installed hook, so the
-    /// previous hook still runs for every panic. Calling this method again
-    /// replaces the client used by the hook and re-arms the hook if another
-    /// library replaced it, without double-sending when chained.
+    /// previous hook still runs for every panic, and never adds another hook
+    /// layer while an installed copy is still alive. Does nothing if called
+    /// while the current thread is panicking.
     pub fn install_panic_hook(&self) {
-        *panic_client().lock().unwrap_or_else(|e| e.into_inner()) = Some(self.clone());
+        if thread::panicking() {
+            return;
+        }
+        let _previous = {
+            let mut slot = panic_client().lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::replace(&mut *slot, PanicClient::Explicit(self.clone()))
+        };
         ensure_panic_hook();
     }
 
@@ -882,10 +932,12 @@ impl Monitor {
 /// Run a capture so that a panic inside it never reaches the application.
 fn guarded(capture: impl FnOnce() -> Option<String>) -> Option<String> {
     with_in_sdk(|| {
-        panic::catch_unwind(AssertUnwindSafe(capture)).unwrap_or_else(|_| {
-            log::warn!("Cronitor could not capture an event: the capture panicked.");
-            None
-        })
+        with_sdk_formatting(|| panic::catch_unwind(AssertUnwindSafe(capture))).unwrap_or_else(
+            |_| {
+                log::warn!("Cronitor could not capture an event: the capture panicked.");
+                None
+            },
+        )
     })
 }
 

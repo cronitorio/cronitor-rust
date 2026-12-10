@@ -39,10 +39,24 @@ impl Default for Client {
 
 impl Client {
     /// Create a client from an explicit [`Config`].
+    ///
+    /// When [`Config::panic_hook`] is `true` (the default) and the current
+    /// thread is not panicking, this installs the process-wide panic hook if
+    /// no live copy is already installed and uses this client for panics
+    /// unless a client was chosen explicitly with [`Client::install_panic_hook`].
+    /// An explicit [`Client::install_panic_hook`] call always wins and keeps
+    /// winning over subsequent `Client::new` calls; otherwise the most
+    /// recently created client with `panic_hook` enabled is used.
+    ///
+    /// When [`Config::panic_hook`] is `false`, `Client::new` neither installs
+    /// the hook nor changes the hook's client.
+    ///
+    /// Never blocks on the network and never panics.
     pub fn new(config: Config) -> Self {
         let config_path = config.config_path().map(PathBuf::from);
         let transport = Arc::new(Transport::new(&config));
-        Self {
+        let install_hook = config.panic_hook();
+        let client = Self {
             config,
             monitor_api_url: DEFAULT_MONITOR_API_URL.to_string(),
             retry_backoff: DEFAULT_RETRY_BACKOFF,
@@ -52,7 +66,11 @@ impl Client {
             transport,
             pending_attributes: Arc::new(Mutex::new(Vec::new())),
             config_path: Arc::new(Mutex::new(config_path)),
+        };
+        if install_hook {
+            crate::capture::install_default_panic_hook(&client);
         }
+        client
     }
 
     /// Create a client configured from the `CRONITOR_*` environment variables.

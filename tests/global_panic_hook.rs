@@ -1,11 +1,11 @@
-//! In its own test binary: installing the global panic hook affects the whole process.
+//! In its own test binary: the global panic hook is process-wide state.
 mod common;
 
 use std::future::Future;
 use std::panic::{self, AssertUnwindSafe};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
@@ -60,11 +60,18 @@ fn panic_site_in_future() {
     panic!("boom from bound task");
 }
 
-static HOOK_LOCK: Mutex<()> = Mutex::new(());
+struct CreateClientOnDrop {
+    config: Config,
+}
+
+impl Drop for CreateClientOnDrop {
+    fn drop(&mut self) {
+        let _ = Client::new(self.config.clone());
+    }
+}
 
 #[test]
-fn global_panic_hook_sends_one_fatal_event_with_scope_and_dedupes_with_job() {
-    let _guard = HOOK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+fn global_panic_hook_default_install_precedence_opt_out_and_dedupe() {
     static PREVIOUS_HITS: AtomicUsize = AtomicUsize::new(0);
     let previous = panic::take_hook();
     panic::set_hook(Box::new(move |info| {
@@ -72,23 +79,54 @@ fn global_panic_hook_sends_one_fatal_event_with_scope_and_dedupes_with_job() {
         previous(info);
     }));
 
-    let key1 = "30000000000000000000000000000001";
     let server = MockServer::start();
     server.mock(|when, then| {
         when.method(GET).path_contains("/p/");
         then.status(200);
     });
     common::collect_envelopes(&server, "/e", 200);
+
+    // 1. Opting out with with_panic_hook(false) before any default client does not install a hook.
+    let key_opt_out = "30000000000000000000000000000000";
+    let _opt_out_client = Client::new(
+        Config::new()
+            .with_ingest_key(key_opt_out)
+            .with_ingest_url(server.base_url())
+            .with_panic_hook(false),
+    );
+    let before = panic::catch_unwind(AssertUnwindSafe(|| panic!("before any default hook")));
+    assert!(before.is_err());
+    assert_eq!(PREVIOUS_HITS.load(Ordering::SeqCst), 1);
+    assert!(common::events(key_opt_out).is_empty());
+
+    // 2. Client::new while panicking neither panics/aborts nor installs the hook.
+    let key_drop = "30000000000000000000000000000004";
+    let drop_outcome = panic::catch_unwind(AssertUnwindSafe(|| {
+        let _guard = CreateClientOnDrop {
+            config: Config::new()
+                .with_ingest_key(key_drop)
+                .with_ingest_url(server.base_url()),
+        };
+        panic!("trigger drop while panicking");
+    }));
+    assert!(drop_outcome.is_err());
+    assert_eq!(PREVIOUS_HITS.load(Ordering::SeqCst), 2);
+    let after_drop = panic::catch_unwind(AssertUnwindSafe(|| panic!("still no hook")));
+    assert!(after_drop.is_err());
+    assert_eq!(PREVIOUS_HITS.load(Ordering::SeqCst), 3);
+    assert!(common::events(key_drop).is_empty());
+
+    // 3. Client::new installs the global panic hook by default (no install_panic_hook call).
+    let key1 = "30000000000000000000000000000001";
     let client1 = Client::new(
         Config::new()
             .with_api_key("panic-api-key")
             .with_ingest_key(key1)
             .with_ingest_url(server.base_url()),
     );
-    client1.install_panic_hook();
 
-    // 1. Panic inside a bind_scope future sends one fatal event carrying the bound scope,
-    //    even when the scope sets a lower level.
+    // Panic inside a bind_scope future sends one fatal event carrying the bound scope,
+    // even when the scope sets a lower level.
     let mut scope = Scope::default();
     scope.set_user(Some(User::new().id("req-user")));
     scope.set_tag("route", "/checkout");
@@ -100,7 +138,7 @@ fn global_panic_hook_sends_one_fatal_event_with_scope_and_dedupes_with_job() {
         let _ = fut.as_mut().poll(&mut cx);
     }));
     assert!(outcome.is_err());
-    assert_eq!(PREVIOUS_HITS.load(Ordering::SeqCst), 1);
+    assert_eq!(PREVIOUS_HITS.load(Ordering::SeqCst), 4);
 
     let events = common::events(key1);
     assert_eq!(events.len(), 1);
@@ -143,12 +181,13 @@ fn global_panic_hook_sends_one_fatal_event_with_scope_and_dedupes_with_job() {
         );
     }
 
-    // 2. Panic inside Client::job with capture on sends exactly one event bound to the job.
+    // 4. Job panics with the default hook on send exactly one fatal event bound to monitor + series
+    //    (both string and non-string payloads).
     let job_outcome = panic::catch_unwind(AssertUnwindSafe(|| {
         client1.job::<(), String, _>("panicking-job", || panic!("inside job boom"))
     }));
     assert!(job_outcome.is_err());
-    assert_eq!(PREVIOUS_HITS.load(Ordering::SeqCst), 2);
+    assert_eq!(PREVIOUS_HITS.load(Ordering::SeqCst), 5);
 
     let events = common::events(key1);
     assert_eq!(events.len(), 2, "must not double-send panic inside job");
@@ -161,41 +200,126 @@ fn global_panic_hook_sends_one_fatal_event_with_scope_and_dedupes_with_job() {
         "inside job boom"
     );
 
-    // 3. Re-installing with a second client replaces the client used by the hook.
+    let non_str = panic::catch_unwind(AssertUnwindSafe(|| {
+        client1.job::<(), String, _>("any-job", || {
+            panic::panic_any(42u8);
+        })
+    }));
+    assert!(non_str.is_err());
+    assert_eq!(PREVIOUS_HITS.load(Ordering::SeqCst), 6);
+    let any_events: Vec<_> = common::events(key1)
+        .into_iter()
+        .filter(|e| e["tags"]["cronitor.monitor"] == "any-job")
+        .collect();
+    assert_eq!(any_events.len(), 1);
+    assert!(any_events[0]["tags"]["cronitor.series"].is_string());
+    assert_eq!(
+        any_events[0]["exception"]["values"][0]["value"],
+        "job panicked"
+    );
+
+    // 5. Creating a second client with default panic_hook replaces the default hook's client
+    //    without adding another hook layer.
     let key2 = "30000000000000000000000000000002";
     let client2 = Client::new(
         Config::new()
             .with_ingest_key(key2)
             .with_ingest_url(server.base_url()),
     );
-    client2.install_panic_hook();
-    let replaced = panic::catch_unwind(AssertUnwindSafe(|| panic!("for client 2")));
-    assert!(replaced.is_err());
-    assert_eq!(PREVIOUS_HITS.load(Ordering::SeqCst), 3);
-    assert_eq!(common::events(key1).len(), 2);
+    let switched = panic::catch_unwind(AssertUnwindSafe(|| panic!("for default client 2")));
+    assert!(switched.is_err());
+    assert_eq!(PREVIOUS_HITS.load(Ordering::SeqCst), 7);
+    assert_eq!(common::events(key1).len(), 3);
     let events2 = common::events(key2);
     assert_eq!(events2.len(), 1);
     assert_eq!(
         events2[0]["exception"]["values"][0]["value"],
-        "for client 2"
+        "for default client 2"
     );
 
-    // 4. Re-installing after another library replaces the hook re-arms it without double-sending.
+    // 6. Creating a client with with_panic_hook(false) or while panicking does not change the hook's client.
+    let _opt_out_later = Client::new(
+        Config::new()
+            .with_ingest_key(key_opt_out)
+            .with_ingest_url(server.base_url())
+            .with_panic_hook(false),
+    );
+    let still_client2 = panic::catch_unwind(AssertUnwindSafe(|| {
+        let _guard = CreateClientOnDrop {
+            config: Config::new()
+                .with_ingest_key(key_drop)
+                .with_ingest_url(server.base_url()),
+        };
+        panic!("still client 2");
+    }));
+    assert!(still_client2.is_err());
+    assert_eq!(PREVIOUS_HITS.load(Ordering::SeqCst), 8);
+    assert!(common::events(key_opt_out).is_empty());
+    assert!(common::events(key_drop).is_empty());
+    assert_eq!(common::events(key2).len(), 2);
+
+    // 7. Many Client::new calls stay idempotent (no extra hook layers).
+    let client2_cfg = Config::new()
+        .with_ingest_key(key2)
+        .with_ingest_url(server.base_url());
+    for _ in 0..200 {
+        let _ = Client::new(client2_cfg.clone());
+    }
+    let small_stack_default = std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(|| panic::catch_unwind(|| panic!("bounded-default-clients")).is_err())
+        .unwrap()
+        .join()
+        .unwrap();
+    assert!(small_stack_default);
+    assert_eq!(PREVIOUS_HITS.load(Ordering::SeqCst), 9);
+    assert_eq!(common::events(key2).len(), 3);
+
+    // 8. Explicit install_panic_hook() wins and keeps winning over subsequent Client::new calls.
+    client1.install_panic_hook();
+    let _newer_default = Client::new(
+        Config::new()
+            .with_ingest_key(key2)
+            .with_ingest_url(server.base_url()),
+    );
+    let explicit_wins = panic::catch_unwind(AssertUnwindSafe(|| panic!("explicit client 1 wins")));
+    assert!(explicit_wins.is_err());
+    assert_eq!(PREVIOUS_HITS.load(Ordering::SeqCst), 10);
+    assert_eq!(common::events(key1).len(), 4);
+    assert_eq!(
+        common::events(key1)[3]["exception"]["values"][0]["value"],
+        "explicit client 1 wins"
+    );
+    assert_eq!(common::events(key2).len(), 3);
+
+    // 9. Another explicit install_panic_hook() replaces the explicit client.
+    client2.install_panic_hook();
+    let replaced = panic::catch_unwind(AssertUnwindSafe(|| panic!("explicit client 2")));
+    assert!(replaced.is_err());
+    assert_eq!(PREVIOUS_HITS.load(Ordering::SeqCst), 11);
+    assert_eq!(common::events(key1).len(), 4);
+    assert_eq!(common::events(key2).len(), 4);
+    assert_eq!(
+        common::events(key2)[3]["exception"]["values"][0]["value"],
+        "explicit client 2"
+    );
+
+    // 10. Re-installing after another library replaces the hook re-arms it without double-sending.
     panic::set_hook(Box::new(|_| {}));
     let uncaptured = panic::catch_unwind(AssertUnwindSafe(|| panic!("while hook replaced")));
     assert!(uncaptured.is_err());
-    assert_eq!(common::events(key2).len(), 1);
+    assert_eq!(common::events(key2).len(), 4);
 
     client2.install_panic_hook();
     client2.install_panic_hook();
     let rearmed = panic::catch_unwind(AssertUnwindSafe(|| panic!("after rearm")));
     assert!(rearmed.is_err());
     let events2 = common::events(key2);
-    assert_eq!(events2.len(), 2);
-    assert_eq!(events2[1]["exception"]["values"][0]["value"], "after rearm");
+    assert_eq!(events2.len(), 5);
+    assert_eq!(events2[4]["exception"]["values"][0]["value"], "after rearm");
 
-    // 5. capture_error + panic with the same text in a job sends both the handled error and the
-    //    fatal panic, without Client::job adding a third event.
+    // 11. capture_error + panic with the same text in a job sends both the handled error and the
+    //     fatal panic, without Client::job adding a third event.
     let deduped = panic::catch_unwind(AssertUnwindSafe(|| {
         client2.job::<(), String, _>("dedup-job", || {
             client2.capture_error(&Plain("same-job-error"), CaptureOptions::new());
@@ -217,29 +341,12 @@ fn global_panic_hook_sends_one_fatal_event_with_scope_and_dedupes_with_job() {
         "panic"
     );
 
-    // 6. Non-string job panic keeps "job panicked" value and sends once.
-    let non_str = panic::catch_unwind(AssertUnwindSafe(|| {
-        client2.job::<(), String, _>("any-job", || {
-            panic::panic_any(42u8);
-        })
-    }));
-    assert!(non_str.is_err());
-    let any_events: Vec<_> = common::events(key2)
-        .into_iter()
-        .filter(|e| e["tags"]["cronitor.monitor"] == "any-job")
-        .collect();
-    assert_eq!(any_events.len(), 1);
-    assert_eq!(
-        any_events[0]["exception"]["values"][0]["value"],
-        "job panicked"
-    );
-
-    // 7. A panic inside a captured error's Display (caught by the SDK) does not emit a fatal panic event.
+    // 12. A panic inside a captured error's Display (caught by the SDK) does not emit a fatal panic event.
     let count_before = common::events(key2).len();
     client2
         .capture_error(&PanickingDisplay, CaptureOptions::new())
         .unwrap();
-    assert!(client2.flush(std::time::Duration::from_secs(5)));
+    assert!(client2.flush(Duration::from_secs(5)));
     let events_after = common::events(key2);
     assert_eq!(events_after.len(), count_before + 1);
     assert_eq!(
@@ -247,7 +354,7 @@ fn global_panic_hook_sends_one_fatal_event_with_scope_and_dedupes_with_job() {
         true
     );
 
-    // 8. Panic inside configure_scope still snapshots the pre-closure scope.
+    // 13. Panic inside configure_scope still snapshots the pre-closure scope.
     let in_cfg = panic::catch_unwind(AssertUnwindSafe(|| {
         with_scope(
             |s| s.set_tag("before_panic", "yes"),
@@ -260,25 +367,19 @@ fn global_panic_hook_sends_one_fatal_event_with_scope_and_dedupes_with_job() {
         .find(|e| e["exception"]["values"][0]["value"] == "boom-in-configure")
         .expect("panic inside configure_scope captured");
     assert_eq!(cfg_event["tags"]["before_panic"], "yes");
-}
 
-#[test]
-fn repeated_install_panic_hook_keeps_chain_bounded() {
-    let _guard = HOOK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // 14. Repeated install_panic_hook keeps the hook chain bounded.
     panic::set_hook(Box::new(|_| {}));
-
-    let key = "30000000000000000000000000000003";
-    let server = MockServer::start();
-    common::collect_envelopes(&server, "/e", 200);
-    let client = Client::new(
+    let key3 = "30000000000000000000000000000003";
+    let client3 = Client::new(
         Config::new()
-            .with_ingest_key(key)
-            .with_ingest_url(server.base_url()),
+            .with_ingest_key(key3)
+            .with_ingest_url(server.base_url())
+            .with_panic_hook(false),
     );
     for _ in 0..100_000 {
-        client.install_panic_hook();
+        client3.install_panic_hook();
     }
-
     let caught = std::thread::Builder::new()
         .stack_size(256 * 1024)
         .spawn(|| panic::catch_unwind(|| panic!("bounded-hook-chain")).is_err())
@@ -286,12 +387,11 @@ fn repeated_install_panic_hook_keeps_chain_bounded() {
         .join()
         .unwrap();
     assert!(caught);
-    assert!(client.flush(Duration::from_secs(5)));
-
-    let events: Vec<_> = common::events(key)
+    assert!(client3.flush(Duration::from_secs(5)));
+    let events3: Vec<_> = common::events(key3)
         .into_iter()
         .filter(|e| e["exception"]["values"][0]["value"] == "bounded-hook-chain")
         .collect();
-    assert_eq!(events.len(), 1);
+    assert_eq!(events3.len(), 1);
     panic::set_hook(Box::new(|_| {}));
 }

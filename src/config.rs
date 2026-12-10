@@ -26,8 +26,8 @@ pub const DEFAULT_INGEST_TIMEOUT: Duration = Duration::from_secs(5);
 /// | `ingest_timeout` | `CRONITOR_INGEST_TIMEOUT` (seconds, default 5) |
 /// | `release`     | `CRONITOR_RELEASE`     |
 ///
-/// `capture_exceptions` (default `true`) and `send_default_pii` (default `false`)
-/// have no environment variables.
+/// `capture_exceptions` and `panic_hook` (both default `true`) and `send_default_pii`
+/// (default `false`) have no environment variables.
 ///
 /// Settings can also be set in code with the builder-style methods.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,6 +43,7 @@ pub struct Config {
     release: Option<String>,
     capture_exceptions: bool,
     send_default_pii: bool,
+    panic_hook: bool,
 }
 
 impl Default for Config {
@@ -67,6 +68,7 @@ impl Config {
             release: None,
             capture_exceptions: true,
             send_default_pii: false,
+            panic_hook: true,
         }
     }
 
@@ -96,6 +98,7 @@ impl Config {
             release: env_var("CRONITOR_RELEASE"),
             capture_exceptions: true,
             send_default_pii: false,
+            panic_hook: true,
         }
     }
 
@@ -178,6 +181,16 @@ impl Config {
         self
     }
 
+    /// Whether [`crate::Client::new`] installs the process-wide panic hook
+    /// (default `true`).
+    ///
+    /// When set to `false`, creating a client neither installs the panic hook
+    /// nor changes the client used by an already installed hook.
+    pub fn with_panic_hook(mut self, panic_hook: bool) -> Self {
+        self.panic_hook = panic_hook;
+        self
+    }
+
     /// The configured API key, if any.
     pub fn api_key(&self) -> Option<&str> {
         self.api_key.as_deref()
@@ -232,6 +245,11 @@ impl Config {
     /// Whether HTTP request integrations include default PII.
     pub fn send_default_pii(&self) -> bool {
         self.send_default_pii
+    }
+
+    /// Whether [`crate::Client::new`] installs the process-wide panic hook.
+    pub fn panic_hook(&self) -> bool {
+        self.panic_hook
     }
 }
 

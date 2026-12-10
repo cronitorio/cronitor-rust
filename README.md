@@ -256,14 +256,31 @@ tokio::spawn(
 
 #### Global panic capture
 
-Call `client.install_panic_hook()` once at startup after creating the client to automatically capture panics across the process:
+Creating a client with `Client::new` (including `Client::from_env()` and `Client::default()`) installs a process-wide panic hook automatically:
 
 ```rust
 let client = cronitor::Client::from_env();
+```
+
+When any thread panics (and the hook's client has an ingest key), the hook sends one `fatal` unhandled event (`mechanism.type = "panic"`) containing the panic message, stack frames starting at the panic site, and the active scope on the panicking thread (including scopes bound with `bind_scope`), then waits up to 2 seconds for the queue to flush. The hook is chained before any previously installed panic hook, so the previous hook still runs for every panic, and creating multiple clients never adds extra hook layers.
+
+To opt out of automatic panic hook installation for a client, pass `with_panic_hook(false)`:
+
+```rust
+use cronitor::{Client, Config};
+
+let client = Client::new(Config::from_env().with_panic_hook(false));
+```
+
+When `with_panic_hook(false)` is set, `Client::new` neither installs the panic hook nor changes the client used by an already installed hook.
+
+When multiple clients are created, the hook uses the most recently created client that has `panic_hook` enabled—unless a client was chosen explicitly with `client.install_panic_hook()`, in which case that explicit choice always wins and keeps winning over subsequent `Client::new` calls (until another explicit `install_panic_hook()` call replaces it). Call `client.install_panic_hook()` to pick a specific client or to re-arm the hook if another library replaced the process panic hook, without double-sending:
+
+```rust
 client.install_panic_hook();
 ```
 
-When any thread panics, the hook sends one `fatal` unhandled event (`mechanism.type = "panic"`) containing the panic message, stack frames starting at the panic site, and the active scope on the panicking thread (including scopes bound with `bind_scope`), then waits up to 2 seconds for the queue to flush. The hook is chained before any previously installed panic hook, so the previous hook still runs for every panic. Calling `install_panic_hook()` again replaces the client used by the hook and re-arms it if another library replaced the panic hook, without double-sending. With the global hook installed, a panic inside `Client::job` is reported even if an error with the same text was already captured in that run; without the hook, the job's panic capture skips it.
+By default (with the global panic hook enabled), a panic inside `Client::job` is reported by the hook even if an error with the same text was already captured in that run, and `Client::job` does not send a second event. When opted out with `Config::with_panic_hook(false)`, the job's own panic capture sends the event instead and skips panics whose message matches an error already captured in that run.
 
 #### Integrations
 
@@ -425,9 +442,9 @@ For each request, the middleware binds an isolated `Scope` carrying the same scr
 
 #### Errors inside `Client::job`
 
-When a job returns an `Err` or panics, the `fail` ping is sent first and an unhandled error event follows, bound to the same monitor and run series. For an `Err` the event is sent at level `error` with the error's type name, `Display` text and the stack of the code that called the job; for a panic it is sent at level `fatal` with the panic message and the stack at the panic. The job then waits up to 2 seconds for the event to be sent, so it is not lost if the process exits right after, and returns the error or resumes the panic unchanged. Without an ingest key the job does nothing new.
+When a job returns an `Err`, the `fail` ping is sent first and an unhandled `error` event follows, bound to the same monitor and run series, with the error's type name, `Display` text and the stack of the code that called the job. When a job panics, one unhandled `fatal` event is sent with the panic message (or `"job panicked"` for non-string payloads) and the stack at the panic, bound to the same monitor and run series, and the job sends its `fail` ping and resumes the panic unchanged: by default the global panic hook installed by `Client::new` sends that event (and `Client::job` skips sending a duplicate); if you opt out with `Config::with_panic_hook(false)`, the job's own panic capture sends it after the `fail` ping instead. In both cases the event is flushed for up to 2 seconds so it is not lost if the process exits right after. Without an ingest key the job does nothing new.
 
-Auto-capture is on by default. Turn it off for the client or for one job:
+Job auto-capture is on by default. Turn it off for the client or for one job (combine with `Config::with_panic_hook(false)` if you also want to disable global panic capture):
 
 ```rust
 use cronitor::{Client, Config, JobOptions};
@@ -440,7 +457,7 @@ An error is sent once: if the job already passed an error with the same `Display
 
 Errors and messages captured on the job's thread while it runs are bound to its monitor and run. Threads and async tasks started inside a job do not inherit this binding, so pass `.monitor(...)` and `.series(...)` explicitly to captures made there.
 
-Panic capture chains a process-wide panic hook before any previously installed hook so the previous hook still runs for every panic. When `install_panic_hook()` is installed, a panic inside a job is still sent only once and remains bound to the job's monitor and run series. If another library replaces the panic hook later, call `install_panic_hook()` again to re-arm it (otherwise job panic events fall back to the stack of the code that called the job).
+The process-wide panic hook is chained before any previously installed hook so the previous hook still runs for every panic. If another library replaces the panic hook later, call `client.install_panic_hook()` to re-arm it (otherwise global panic capture stops, and with `Config::with_panic_hook(false)` job panic events fall back to the stack of the code that called the job).
 
 #### Managing Error Apps and Error Groups
 
@@ -700,6 +717,7 @@ let client = Client::new(config);
 | `ingest_timeout` | `CRONITOR_INGEST_TIMEOUT` | 5 seconds (each ping and error event) |
 | `release`      | `CRONITOR_RELEASE`     | none                        |
 | `capture_exceptions` | none             | `true`                      |
+| `panic_hook`   | none                   | `true`                      |
 | `send_default_pii`   | none             | `false`                     |
 
 The ingest key is the bare key of an Error App, not a URL or a DSN. The ingest URL is the host for telemetry pings (sent to `{ingest_url}/p`) and error events (sent to `{ingest_url}/e`). A value without a scheme gets `https://`, and a path prefix is kept. An ingest timeout that is not a positive number of seconds gives the default.

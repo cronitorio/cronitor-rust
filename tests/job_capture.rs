@@ -50,7 +50,8 @@ fn collector(ingest_key: &str) -> (MockServer, Client) {
     let config = Config::new()
         .with_api_key(API_KEY)
         .with_ingest_key(ingest_key)
-        .with_ingest_url(server.base_url());
+        .with_ingest_url(server.base_url())
+        .with_panic_hook(false);
     (server, Client::new(config))
 }
 
@@ -231,7 +232,8 @@ fn a_failing_job_without_an_ingest_key_sends_only_its_pings_and_logs_nothing() {
     });
     let config = Config::new()
         .with_api_key(API_KEY)
-        .with_ingest_url(server.base_url());
+        .with_ingest_url(server.base_url())
+        .with_panic_hook(false);
     let client = Client::new(config);
 
     let result: Result<(), String> = client.job("no-ingest-key", || Err("failed".to_string()));
@@ -328,7 +330,8 @@ fn the_wrapper_waits_at_most_two_seconds_for_its_event_and_returns_the_job_error
         .with_api_key(API_KEY)
         .with_ingest_key("10000000000000000000000000000007")
         .with_ingest_url(server.base_url())
-        .with_ingest_timeout(Duration::from_secs(30));
+        .with_ingest_timeout(Duration::from_secs(30))
+        .with_panic_hook(false);
     let client = Client::new(config);
 
     let started = Instant::now();
@@ -344,7 +347,8 @@ fn a_dead_ingest_host_leaves_the_job_result_alone() {
     let config = Config::new()
         .with_api_key(API_KEY)
         .with_ingest_key("10000000000000000000000000000008")
-        .with_ingest_url("http://127.0.0.1:9");
+        .with_ingest_url("http://127.0.0.1:9")
+        .with_panic_hook(false);
     let client = Client::new(config).with_retry_backoff(Duration::from_millis(1));
 
     let started = Instant::now();
