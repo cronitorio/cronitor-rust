@@ -67,10 +67,16 @@ pub(crate) fn with_in_sdk<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
-/// True when `target` belongs to this crate (`cronitor` or `cronitor::*`).
+/// True when `target` belongs to this crate (`cronitor` or `cronitor::*`)
+/// or to its HTTP client (`ureq`, `ureq::*`), whose debug lines hold the
+/// request URL, and a ping URL holds the API key.
 #[cfg(any(feature = "tracing", feature = "log"))]
 pub(crate) fn is_sdk_target(target: &str) -> bool {
-    target == "cronitor" || target.starts_with("cronitor::")
+    ["cronitor", "ureq"].iter().any(|name| {
+        target
+            .strip_prefix(name)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))
+    })
 }
 
 /// Run `f` while marking the current thread as inside internal SDK formatting,
@@ -294,5 +300,8 @@ mod tests {
         assert!(!is_sdk_target("cronitor_worker"));
         assert!(!is_sdk_target("cronitor_worker::jobs"));
         assert!(!is_sdk_target("cronitorapp"));
+        assert!(is_sdk_target("ureq"));
+        assert!(is_sdk_target("ureq::unit"));
+        assert!(!is_sdk_target("ureqapp"));
     }
 }

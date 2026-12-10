@@ -3,6 +3,7 @@
 use std::thread;
 use std::time::Duration;
 
+use crate::util::with_in_sdk;
 use crate::{Client, Error, Result};
 
 /// `User-Agent` sent with every request.
@@ -32,6 +33,17 @@ impl Client {
     /// [`Client::send`] with at most `retries` retries. Requests that are not
     /// safe to repeat, such as creating a resource, pass 0.
     pub(crate) fn send_with_retries(
+        &self,
+        request: ureq::Request,
+        body: Option<&str>,
+        retries: u32,
+    ) -> Result<Response> {
+        // Pings and API calls run on the caller's thread: mark them so the
+        // logging integrations ignore the HTTP client's lines about them.
+        with_in_sdk(|| self.send_attempts(request, body, retries))
+    }
+
+    fn send_attempts(
         &self,
         request: ureq::Request,
         body: Option<&str>,

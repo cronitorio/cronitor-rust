@@ -82,7 +82,10 @@ where
             return;
         }
         let meta = event.metadata();
-        let target = meta.target();
+        // A record of the `log` bridge has the target `log`; its own target
+        // is in the field `log.target`.
+        let bridged = Bridged::of(event);
+        let target = bridged.target.as_deref().unwrap_or(meta.target());
         if is_sdk_target(target) {
             return;
         }
@@ -91,20 +94,19 @@ where
         let breadcrumb_only = is_breadcrumb_only_target(target);
         with_in_sdk(|| {
             if level <= self.event_level && !breadcrumb_only {
-                self.capture_event(event);
+                self.capture_event(event, target, &bridged);
             } else if level <= self.breadcrumb_level
                 || (level <= self.event_level && breadcrumb_only)
             {
-                record_breadcrumb(event);
+                record_breadcrumb(event, target);
             }
         });
     }
 }
 
 impl CronitorLayer {
-    fn capture_event(&self, event: &Event<'_>) {
+    fn capture_event(&self, event: &Event<'_>, target: &str, bridged: &Bridged) {
         let meta = event.metadata();
-        let target = meta.target();
         let mapped_level = map_level(*meta.level());
 
         let mut visitor = FieldVisitor::new(true);
@@ -112,7 +114,11 @@ impl CronitorLayer {
 
         let message = visitor.take_message();
         let mut extra = visitor.fields;
-        if let Some(location) = format_location(meta.file(), meta.line()) {
+        let (file, line) = match &bridged.target {
+            Some(_) => (bridged.file.as_deref(), bridged.line),
+            None => (meta.file(), meta.line()),
+        };
+        if let Some(location) = format_location(file, line) {
             extra.insert("tracing.location".into(), Value::String(location));
         }
 
@@ -157,14 +163,14 @@ impl CronitorLayer {
     }
 }
 
-fn record_breadcrumb(event: &Event<'_>) {
+fn record_breadcrumb(event: &Event<'_>, target: &str) {
     let meta = event.metadata();
     let mut visitor = FieldVisitor::new(false);
     event.record(&mut visitor);
 
     let message = visitor.take_message().unwrap_or_default();
     let mut crumb = Breadcrumb::new(message)
-        .category(meta.target())
+        .category(target)
         .level(map_level(*meta.level()));
     for (key, value) in visitor.fields {
         crumb = crumb.data(key, value);
@@ -194,6 +200,51 @@ fn format_location(file: Option<&str>, line: Option<u32>) -> Option<String> {
         Some(line) => format!("{file}:{line}"),
         None => file.to_string(),
     })
+}
+
+/// The fields that the `log` bridge (`tracing-log`) adds to a `log` record.
+#[derive(Default)]
+struct Bridged {
+    target: Option<String>,
+    file: Option<String>,
+    line: Option<u32>,
+}
+
+impl Bridged {
+    fn of(event: &Event<'_>) -> Self {
+        let mut bridged = Self::default();
+        if event.metadata().target() == "log" {
+            event.record(&mut bridged);
+        }
+        bridged
+    }
+}
+
+impl Visit for Bridged {
+    fn record_str(&mut self, field: &Field, value: &str) {
+        match field.name() {
+            "log.target" => self.target = Some(value.to_string()),
+            "log.file" => self.file = Some(value.to_string()),
+            _ => {}
+        }
+    }
+
+    fn record_u64(&mut self, field: &Field, value: u64) {
+        if field.name() == "log.line" {
+            self.line = u32::try_from(value).ok();
+        }
+    }
+
+    fn record_debug(&mut self, _field: &Field, _value: &dyn fmt::Debug) {}
+}
+
+/// True for the fields of the `log` bridge, which say where a record was
+/// logged, not what happened.
+fn is_bridge_field(name: &str) -> bool {
+    matches!(
+        name,
+        "log.target" | "log.module_path" | "log.file" | "log.line"
+    )
 }
 
 struct FieldVisitor {
@@ -226,6 +277,9 @@ impl FieldVisitor {
     }
 
     fn can_record(&self, name: &str) -> bool {
+        if is_bridge_field(name) {
+            return false;
+        }
         name == "message"
             || (self.capture_error_chain && name == "error.msg")
             || self.fields.len() < MAX_TRACING_FIELDS
