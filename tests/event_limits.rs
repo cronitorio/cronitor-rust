@@ -7,7 +7,6 @@ use std::time::Duration;
 
 use cronitor::{add_breadcrumb, Breadcrumb, CaptureOptions, Client, Config};
 use httpmock::prelude::*;
-use serde_json::Value;
 
 /// What every Cronitor SDK trims an event to: 200 KB of event JSON.
 const MAX_EVENT_BYTES: usize = 200 * 1000;
@@ -88,9 +87,12 @@ fn every_kind_of_event_is_trimmed_to_200_kb_and_says_what_it_lost() {
             .as_str()
             .unwrap()
             .starts_with("099 "));
-        assert_eq!(
-            event["extra"]["_trimmed"],
-            Value::from("breadcrumbs dropped: event over 200 KB")
+        // an event with a stack loses its source lines first
+        let note = event["extra"]["_trimmed"].as_str().unwrap();
+        assert!(
+            note == "breadcrumbs dropped: event over 200 KB"
+                || note == "source context dropped; breadcrumbs dropped: event over 200 KB",
+            "{note}"
         );
     }
 }
