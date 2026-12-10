@@ -95,6 +95,11 @@ create the client with `Config::with_panic_hook(false)`.
 
 ### Changed
 
+- HTTP request data (`tower`, `axum`, `actix`): with `send_default_pii` off, every query
+  value is `[Filtered]` and only the names are sent. Header values that are URLs
+  (`Referer`, ...) get the same query filter and lose their user info. `otp`, `pin` and
+  `ssn` are credential names. Header, cookie and query values are cut to 4000 characters.
+
 - The ingest key is sent in the `Authorization` header (`Sentry sentry_key=…`) instead of
   `X-Sentry-Auth`. The HTTP client logs every request with its headers at `DEBUG` and hides
   only `Authorization` and `Cookie`, so an application logging at `DEBUG` printed the key.

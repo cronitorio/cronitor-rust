@@ -105,7 +105,7 @@ async fn tower_header_query_and_pii_filtering() {
     assert_eq!(ev["request"]["url"], "https://api.example.com/v1/charge");
     assert_eq!(
         ev["request"]["query_string"],
-        "page=2&token=[Filtered]&api_key=[Filtered]&secret=[Filtered]&code=[Filtered]"
+        "page=[Filtered]&token=[Filtered]&api_key=[Filtered]&secret=[Filtered]&code=[Filtered]"
     );
     assert_eq!(ev["request"]["method"], "POST");
     assert_eq!(ev["request"]["headers"]["authorization"], "[Filtered]");
@@ -325,7 +325,7 @@ async fn axum_nested_router_keeps_original_uri_and_sanitizes_forwarded_proto_and
     assert_eq!(events[0]["request"]["url"], "http://shop.test/api/users/7");
     assert_eq!(
         events[0]["request"]["query_string"],
-        "page=1&otp=[Filtered]"
+        "page=[Filtered]&otp=[Filtered]"
     );
 
     assert_eq!(events[1]["transaction"], "GET /api/users/{id}");

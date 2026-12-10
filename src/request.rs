@@ -3,7 +3,12 @@
 
 use serde_json::{json, Map, Value};
 
+use crate::scrub::is_sensitive_name;
+
 const FILTERED: &str = "[Filtered]";
+
+/// The most characters of a header, cookie or query value that are sent.
+const MAX_VALUE_LENGTH: usize = 4000;
 
 const SENSITIVE_NAME_SUBSTRINGS: [&str; 22] = [
     "token",
@@ -71,7 +76,10 @@ fn matches_sensitive_name(lower: &str) -> bool {
 
 pub(crate) fn is_sensitive_header_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    matches_sensitive_name(&lower) || lower.ends_with("-key") || lower.ends_with("_key")
+    matches_sensitive_name(&lower)
+        || lower.ends_with("-key")
+        || lower.ends_with("_key")
+        || is_sensitive_name(name)
 }
 
 fn is_pii_header_name(lower_name: &str) -> bool {
@@ -121,18 +129,79 @@ fn percent_decode_query_key(key: &str) -> String {
 fn is_sensitive_query_key(key: &str) -> bool {
     let decoded = percent_decode_query_key(key);
     let lower = decoded.to_ascii_lowercase();
-    SENSITIVE_QUERY_EXACT.contains(&lower.as_str()) || matches_sensitive_name(&lower)
+    SENSITIVE_QUERY_EXACT.contains(&lower.as_str())
+        || matches_sensitive_name(&lower)
+        || is_sensitive_name(&decoded)
 }
 
-pub(crate) fn filter_query_string(query: &str) -> String {
+/// `text` cut to [`MAX_VALUE_LENGTH`] characters.
+fn cut(text: &str) -> &str {
+    match text.char_indices().nth(MAX_VALUE_LENGTH) {
+        Some((end, _)) => &text[..end],
+        None => text,
+    }
+}
+
+/// The query with the value of every parameter `[Filtered]` when PII is
+/// not sent, else with the values of credentials `[Filtered]`. Names are
+/// kept, and so is a parameter without a value.
+pub(crate) fn filter_query_string(query: &str, send_default_pii: bool) -> String {
     query
         .split('&')
         .map(|part| match part.split_once('=') {
-            Some((key, _)) if is_sensitive_query_key(key) => format!("{key}={FILTERED}"),
-            _ => part.to_string(),
+            Some((key, _)) if !send_default_pii || is_sensitive_query_key(key) => {
+                format!("{}={FILTERED}", cut(key))
+            }
+            Some((key, value)) => format!("{}={}", cut(key), cut(value)),
+            None => cut(part).to_string(),
         })
         .collect::<Vec<_>>()
         .join("&")
+}
+
+/// A header value that holds a URL (`Referer`, `Origin`, `Location`, ...):
+/// its user info becomes `[Filtered]` and its query goes through
+/// [`filter_query_string`]. Other values are returned as they are.
+fn filter_url_value(value: &str, send_default_pii: bool) -> String {
+    let Some(scheme_end) = value.find("://") else {
+        return value.to_string();
+    };
+    let (rest, fragment) = match value.split_once('#') {
+        Some((rest, fragment)) => (rest, Some(fragment)),
+        None => (value, None),
+    };
+    let (base, query) = match rest.split_once('?') {
+        Some((base, query)) => (base, Some(query)),
+        None => (rest, None),
+    };
+    let authority_start = scheme_end + 3;
+    let mut out = String::with_capacity(value.len());
+    match base.get(authority_start..) {
+        Some(after) => {
+            let authority_end = after.find('/').map_or(base.len(), |i| authority_start + i);
+            let authority = &base[authority_start..authority_end];
+            out.push_str(&base[..authority_start]);
+            match authority.rsplit_once('@') {
+                Some((_, host)) => {
+                    out.push_str(FILTERED);
+                    out.push('@');
+                    out.push_str(host);
+                }
+                None => out.push_str(authority),
+            }
+            out.push_str(&base[authority_end..]);
+        }
+        None => out.push_str(base),
+    }
+    if let Some(query) = query {
+        out.push('?');
+        out.push_str(&filter_query_string(query, send_default_pii));
+    }
+    if let Some(fragment) = fragment {
+        out.push('#');
+        out.push_str(fragment);
+    }
+    out
 }
 
 fn scrub_cookie_header(value: &str, cookies: &mut Map<String, Value>) -> String {
@@ -149,7 +218,7 @@ fn scrub_cookie_header(value: &str, cookies: &mut Map<String, Value>) -> String 
                 let scrubbed = if is_sensitive_header_name(name) {
                     FILTERED
                 } else {
-                    val
+                    cut(val)
                 };
                 cookies.insert(name.to_string(), Value::String(scrubbed.to_string()));
                 parts.push(format!("{name}={scrubbed}"));
@@ -233,15 +302,19 @@ where
             continue;
         }
 
-        let clean_value = if is_sensitive_value || is_sensitive_header_name(&lower) {
+        // cookies are filtered one by one, by their names
+        let clean_value = if is_sensitive_value {
             FILTERED.to_string()
         } else if lower == "cookie" {
             scrub_cookie_header(value, &mut cookies)
         } else if lower == "set-cookie" {
             scrub_set_cookie_header(value)
+        } else if is_sensitive_header_name(&lower) {
+            FILTERED.to_string()
         } else {
-            value.to_string()
+            filter_url_value(value, send_default_pii)
         };
+        let clean_value = cut(&clean_value).to_string();
 
         let separator = if lower == "cookie" { "; " } else { ", " };
         match header_map.get_mut(&lower) {
@@ -269,7 +342,7 @@ where
     if let Some(query) = query.filter(|q| !q.is_empty()) {
         request.insert(
             "query_string".into(),
-            Value::String(filter_query_string(query)),
+            Value::String(filter_query_string(query, send_default_pii)),
         );
     }
     request.insert("headers".into(), Value::Object(header_map));
@@ -292,6 +365,7 @@ mod tests {
     fn filters_sensitive_query_parameters_without_false_positives() {
         let filtered = filter_query_string(
             "page=2&token=abc&api_key=k1&api%5Fkey=k2&p%61ssword=pw&pwd=secret&key=raw&sig=s1&code=c1&otp=123456&laptop=ok&jwt=j1&bearer=b1&private_key=pk&access_key=ak&my+auth=a1&authorization=az&authentication=an&authkey=ak1&authcode=ac1&oauth_verifier=ov1&x-authkey=xak&.ASPXAUTH=asp&authcookie=ac2&x-auth=xa&author_auth=aa&author=jane&x-author=bob&authors=ab&authored=yes&authority=gov&authorities=all&authuser=0&monkey=ok&zipcode=94107&design=v2&access_token=at&refresh_token=rt&flag",
+            true,
         );
         assert_eq!(
             filtered,
@@ -410,7 +484,8 @@ mod tests {
             false,
         );
         assert_eq!(no_pii["url"], "https://api.example.com/orders/42");
-        assert_eq!(no_pii["query_string"], "token=[Filtered]&page=1");
+        // without PII every query value is filtered, names are kept
+        assert_eq!(no_pii["query_string"], "token=[Filtered]&page=[Filtered]");
         assert_eq!(no_pii["method"], "POST");
         assert_eq!(no_pii["headers"]["authorization"], "[Filtered]");
         assert_eq!(no_pii["headers"]["x-api-key"], "[Filtered]");
@@ -448,5 +523,92 @@ mod tests {
             })
         );
         assert_eq!(with_pii["env"], json!({"REMOTE_ADDR": "203.0.113.5"}));
+    }
+
+    fn request_with(headers: &[(&str, &str)], query: &str, pii: bool) -> Value {
+        build_request_json(
+            "GET",
+            "https",
+            Some("api.example.com"),
+            "/orders",
+            Some(query),
+            headers.iter().map(|(name, value)| (*name, *value, false)),
+            None,
+            pii,
+        )
+    }
+
+    #[test]
+    fn without_pii_query_values_are_filtered_and_names_kept() {
+        let req = request_with(&[], "email=a%40b.example&page=2&flag&ssn=1", false);
+        assert_eq!(
+            req["query_string"],
+            "email=[Filtered]&page=[Filtered]&flag&ssn=[Filtered]"
+        );
+        // with PII the names decide, and otp, pin and ssn are credentials
+        let req = request_with(
+            &[],
+            "email=a%40b.example&page=2&flag&ssn=1&pin=1234&otp=9",
+            true,
+        );
+        assert_eq!(
+            req["query_string"],
+            "email=a%40b.example&page=2&flag&ssn=[Filtered]&pin=[Filtered]&otp=[Filtered]"
+        );
+    }
+
+    #[test]
+    fn otp_pin_and_ssn_headers_are_filtered() {
+        let headers = [
+            ("X-OTP", "123456"),
+            ("X-User-Pin", "1234"),
+            ("X-SSN", "078-05-1120"),
+            ("X-Spinner", "on"),
+        ];
+        for pii in [false, true] {
+            let req = request_with(&headers, "", pii);
+            assert_eq!(req["headers"]["x-otp"], "[Filtered]");
+            assert_eq!(req["headers"]["x-user-pin"], "[Filtered]");
+            assert_eq!(req["headers"]["x-ssn"], "[Filtered]");
+            assert_eq!(req["headers"]["x-spinner"], "on");
+        }
+    }
+
+    #[test]
+    fn url_valued_headers_go_through_the_query_filter() {
+        let headers = [
+            (
+                "Referer",
+                "https://user:pw@ref.example/landing?token=t1&utm=1#top",
+            ),
+            ("Origin", "https://app.example"),
+            ("X-Return-To", "https://app.example/back?page=3&flag"),
+        ];
+        let req = request_with(&headers, "", false);
+        assert_eq!(
+            req["headers"]["referer"],
+            "https://[Filtered]@ref.example/landing?token=[Filtered]&utm=[Filtered]#top"
+        );
+        assert_eq!(req["headers"]["origin"], "https://app.example");
+        assert_eq!(
+            req["headers"]["x-return-to"],
+            "https://app.example/back?page=[Filtered]&flag"
+        );
+        let req = request_with(&headers, "", true);
+        assert_eq!(
+            req["headers"]["referer"],
+            "https://[Filtered]@ref.example/landing?token=[Filtered]&utm=1#top"
+        );
+    }
+
+    #[test]
+    fn header_and_query_values_are_cut() {
+        let long = "a".repeat(10_000);
+        let query = format!("q={long}");
+        let req = request_with(&[("X-Long", long.as_str())], &query, true);
+        let header = req["headers"]["x-long"].as_str().unwrap();
+        assert_eq!(header.chars().count(), MAX_VALUE_LENGTH);
+        let query = req["query_string"].as_str().unwrap();
+        assert_eq!(query.chars().count(), MAX_VALUE_LENGTH + "q=".len());
     }
 }
