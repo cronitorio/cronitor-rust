@@ -101,6 +101,10 @@ old group stops receiving events and can be resolved.
   is not a string is kept as the start of its JSON text), and at most 49 values are sent.
   `extra._trimmed` says how many values were cut or left out. This holds for the values
   of a scope too; the values of the capture call come first.
+- The event queue holds at most about 20 MB of events as well as at most 1000 events. In
+  3.0.0 only the count was bounded: with an ingest host that did not answer, 1000 large
+  events held more than 800 MB. An event that does not fit is dropped and counted by
+  `Client::flush`.
 
 ### Fixed
 

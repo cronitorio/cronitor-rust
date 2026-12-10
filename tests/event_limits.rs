@@ -60,13 +60,14 @@ fn every_kind_of_event_is_trimmed_to_200_kb_and_says_what_it_lost() {
     client
         .capture_message("a message", CaptureOptions::new())
         .unwrap();
-    client.capture_error(&Failed, CaptureOptions::new()).unwrap();
+    client
+        .capture_error(&Failed, CaptureOptions::new())
+        .unwrap();
     let _: Result<(), String> = client.job("limits-job", || Err("job failed".to_string()));
-    let panicked = thread::spawn(|| {
-        panic::catch_unwind(AssertUnwindSafe(|| panic!("panicked"))).is_err()
-    })
-    .join()
-    .unwrap();
+    let panicked =
+        thread::spawn(|| panic::catch_unwind(AssertUnwindSafe(|| panic!("panicked"))).is_err())
+            .join()
+            .unwrap();
     assert!(panicked);
     assert!(client.flush(Duration::from_secs(10)));
 

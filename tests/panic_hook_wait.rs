@@ -46,7 +46,10 @@ fn the_panic_hook_does_not_hold_a_thread_that_goes_on_after_the_panic() {
     assert!(client.flush(Duration::from_secs(10)));
     let events = common::events(key);
     assert_eq!(events.len(), 1);
-    assert_eq!(events[0]["exception"]["values"][0]["value"], "request failed");
+    assert_eq!(
+        events[0]["exception"]["values"][0]["value"],
+        "request failed"
+    );
 
     // 2. A panic inside a job. The job wrapper waits for the event after
     //    its `fail` ping, as it does without the hook, so the event is not

@@ -7,7 +7,7 @@
 
 use std::io::Write;
 use std::panic::{self, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, OnceLock};
 use std::thread;
@@ -39,6 +39,27 @@ pub(crate) const TRIMMED: &str = "_trimmed";
 const TRIMMED_FRAMES: usize = 20;
 const MAX_RETRY_AFTER: f64 = 60.0;
 const MAX_QUEUE_SIZE: usize = 1000;
+/// The queue also holds at most about this many bytes of events, counted
+/// as JSON before trimming.
+const MAX_QUEUE_BYTES: usize = 20 * 1000 * 1000;
+/// What an unresolved stack is counted as in [`MAX_QUEUE_BYTES`].
+const STACK_BYTES: usize = 8 * 1024;
+
+/// About how many bytes of JSON `value` is, without writing it.
+fn json_size(value: &Value) -> usize {
+    match value {
+        Value::Null | Value::Bool(_) => 5,
+        Value::Number(_) => 20,
+        Value::String(text) => text.len() + 2,
+        Value::Array(items) => items.iter().map(|item| json_size(item) + 1).sum::<usize>() + 2,
+        Value::Object(map) => {
+            map.iter()
+                .map(|(key, item)| key.len() + 4 + json_size(item))
+                .sum::<usize>()
+                + 2
+        }
+    }
+}
 
 /// Where and how one client sends its envelopes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -465,6 +486,8 @@ enum Item {
         event_id: String,
         event: Value,
         stack: Option<Recorded>,
+        /// What the event counts in [`MAX_QUEUE_BYTES`].
+        size: usize,
     },
     /// Answer when every item queued before this one has been handled:
     /// `true` when no event was lost. With `report` the count of lost
@@ -488,6 +511,8 @@ pub(crate) struct Transport {
     dropped: Arc<AtomicU64>,
     /// Events that Cronitor did not accept since the last [`Transport::flush`].
     lost: Arc<AtomicU64>,
+    /// The bytes of the events in the queue, see [`MAX_QUEUE_BYTES`].
+    queued_bytes: Arc<AtomicUsize>,
     reported_missing_key: AtomicBool,
     reported_invalid_key: AtomicBool,
 }
@@ -502,6 +527,7 @@ impl Transport {
             queue: OnceLock::new(),
             dropped: Arc::new(AtomicU64::new(0)),
             lost: Arc::new(AtomicU64::new(0)),
+            queued_bytes: Arc::new(AtomicUsize::new(0)),
             reported_missing_key: AtomicBool::new(false),
             reported_invalid_key: AtomicBool::new(false),
         }
@@ -553,22 +579,39 @@ impl Transport {
         let Some(queue) = self.queue() else {
             return false;
         };
+        let size = json_size(&event) + stack.as_ref().map_or(0, |_| STACK_BYTES);
+        let before = self.queued_bytes.fetch_add(size, Ordering::Relaxed);
+        if before > 0 && before + size > MAX_QUEUE_BYTES {
+            self.queued_bytes.fetch_sub(size, Ordering::Relaxed);
+            self.drop_newest();
+            return false;
+        }
         let item = Item::Event {
             event_id: event_id.to_string(),
             event,
             stack,
+            size,
         };
         match queue.try_send(item) {
             Ok(()) => true,
             Err(TrySendError::Full(_)) => {
-                self.lost.fetch_add(1, Ordering::Relaxed);
-                let dropped = self.dropped.fetch_add(1, Ordering::Relaxed) + 1;
-                if !crate::capture::in_panic_hook() && (dropped == 1 || dropped % 1000 == 0) {
-                    log::warn!("Cronitor ingest queue is full, {dropped} event(s) dropped so far.");
-                }
+                self.queued_bytes.fetch_sub(size, Ordering::Relaxed);
+                self.drop_newest();
                 false
             }
-            Err(TrySendError::Disconnected(_)) => false,
+            Err(TrySendError::Disconnected(_)) => {
+                self.queued_bytes.fetch_sub(size, Ordering::Relaxed);
+                false
+            }
+        }
+    }
+
+    /// Count an event that did not fit the queue as lost; say so now and then.
+    fn drop_newest(&self) {
+        self.lost.fetch_add(1, Ordering::Relaxed);
+        let dropped = self.dropped.fetch_add(1, Ordering::Relaxed) + 1;
+        if !crate::capture::in_panic_hook() && (dropped == 1 || dropped % 1000 == 0) {
+            log::warn!("Cronitor ingest queue is full, {dropped} event(s) dropped so far.");
         }
     }
 
@@ -615,7 +658,11 @@ impl Transport {
             .get_or_init(|| {
                 let credentials = self.credentials.clone()?;
                 let (sender, receiver) = mpsc::sync_channel(MAX_QUEUE_SIZE);
-                let counters = (self.dropped.clone(), self.lost.clone());
+                let counters = (
+                    self.dropped.clone(),
+                    self.lost.clone(),
+                    self.queued_bytes.clone(),
+                );
                 let worker = Worker::new(credentials, self.timeout, counters);
                 thread::Builder::new()
                     .name("cronitor-ingest".to_string())
@@ -639,6 +686,7 @@ struct Worker {
     agent: ureq::Agent,
     dropped: Arc<AtomicU64>,
     lost: Arc<AtomicU64>,
+    queued_bytes: Arc<AtomicUsize>,
     rate_limited_until: Option<Instant>,
     reported_rate_limit: bool,
     reported_rejected_key: bool,
@@ -649,7 +697,7 @@ impl Worker {
     fn new(
         credentials: Credentials,
         timeout: Duration,
-        (dropped, lost): (Arc<AtomicU64>, Arc<AtomicU64>),
+        (dropped, lost, queued_bytes): (Arc<AtomicU64>, Arc<AtomicU64>, Arc<AtomicUsize>),
     ) -> Self {
         Self {
             credentials,
@@ -660,6 +708,7 @@ impl Worker {
                 .build(),
             dropped,
             lost,
+            queued_bytes,
             rate_limited_until: None,
             reported_rate_limit: false,
             reported_rejected_key: false,
@@ -674,7 +723,9 @@ impl Worker {
                     event_id,
                     event,
                     stack,
+                    size,
                 } => {
+                    self.queued_bytes.fetch_sub(size, Ordering::Relaxed);
                     // a panic that is caught here is not one for the panic hook
                     let accepted = crate::util::with_sdk_formatting(|| {
                         panic::catch_unwind(AssertUnwindSafe(|| {
