@@ -25,10 +25,11 @@ use crate::Config;
 pub(crate) const SDK_NAME: &str = "cronitor-rust";
 pub(crate) const SDK_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Larger events are trimmed to this. The server stores at most 256 KiB of
-/// an event and drops `extra`, among other things, from a larger one without
-/// a trace; trimmed here, the event says what it lost.
-pub(crate) const MAX_EVENT_BYTES: usize = 240 * 1024;
+/// Larger events are trimmed to this: 200 KB of event JSON, as in every
+/// Cronitor SDK. The server drops breadcrumbs, `contexts` and `extra` from
+/// an envelope that does not fit one message of its queue, without a trace;
+/// trimmed here, the event says what it lost.
+pub(crate) const MAX_EVENT_BYTES: usize = 200 * 1000;
 /// The compressed size that events are trimmed to. The server passes an
 /// envelope on as it is when its compressed body fits one message of its
 /// queue, about 180 KiB; a larger one is rebuilt there and loses `extra`.
@@ -212,7 +213,7 @@ pub(crate) fn event_bytes(mut event: Value) -> Option<Vec<u8>> {
 /// Which of the server's two limits an event of this JSON is over, if any.
 fn limit_exceeded(payload: &[u8]) -> Option<&'static str> {
     if payload.len() > MAX_EVENT_BYTES {
-        return Some("event over 240 KB");
+        return Some("event over 200 KB");
     }
     // it cannot be larger compressed than it is, give or take a few bytes
     if payload.len() <= MAX_COMPRESSED_BYTES - 1024 {
@@ -933,32 +934,47 @@ mod tests {
 
     #[test]
     fn an_event_is_trimmed_to_what_the_server_stores_and_to_one_queue_message() {
-        // under both limits: 200 KB of JSON that compresses to nearly nothing
-        let original = event(3, 10, 200 * 1024);
+        // under both limits: 195 KB of JSON that compresses to nearly nothing
+        let original = event(3, 10, 195_000);
         assert_eq!(trimmed(original.clone()), original);
 
-        // over 240 KiB of JSON, the server's stored payload would lose `extra`
+        // over 200 KB of JSON
         let out = trimmed(event(30, 5_000, 10));
         assert_eq!(out["extra"]["blob"], "e".repeat(10));
         assert_eq!(
             out["extra"]["_trimmed"],
-            "source context dropped: event over 240 KB"
+            "source context dropped: event over 200 KB"
         );
 
-        // under 240 KiB of JSON but over 170 KiB compressed: more than one queue message
+        // under 200 KB of JSON but over 170 KiB compressed: more than one
+        // queue message. JSON text compresses too well to get there, so the
+        // check is shown on bytes that do not compress at all.
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let incompressible: Vec<u8> = (0..199_000)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state >> 32) as u8
+            })
+            .collect();
+        assert!(incompressible.len() < MAX_EVENT_BYTES);
+        assert_eq!(
+            limit_exceeded(&incompressible),
+            Some("event over 170 KB compressed")
+        );
+
+        // the text an earlier cut wrote is kept in front of the new note
         let mut noisy = event(3, 10, 10);
         noisy["extra"]["earlier"] = json!("kept");
         noisy["extra"]["_trimmed"] = json!("1 extra value cut to 1000 characters");
         let frames = &mut noisy["exception"]["values"][1]["stacktrace"]["frames"];
         frames[0]["pre_context"] = json!([noise(230 * 1024)]);
-        let bytes = serde_json::to_vec(&noisy).unwrap();
-        assert!(bytes.len() < MAX_EVENT_BYTES);
-        assert!(gzip(&bytes).unwrap().len() > MAX_COMPRESSED_BYTES);
         let out = trimmed(noisy);
         assert_eq!(out["extra"]["earlier"], "kept");
         assert_eq!(
             out["extra"]["_trimmed"],
-            "1 extra value cut to 1000 characters; source context dropped: event over 170 KB compressed"
+            "1 extra value cut to 1000 characters; source context dropped: event over 200 KB"
         );
         let bytes = serde_json::to_vec(&out).unwrap();
         assert!(gzip(&bytes).unwrap().len() <= MAX_COMPRESSED_BYTES);
@@ -974,13 +990,13 @@ mod tests {
         assert_eq!(out["extra"]["blob"], "e".repeat(10));
         assert_eq!(
             out["extra"]["_trimmed"],
-            "source context dropped: event over 240 KB"
+            "source context dropped: event over 200 KB"
         );
 
         let out = trimmed(event(30, 20_000, 3_000_000));
         assert_eq!(
             out["extra"],
-            json!({"_trimmed": "source context dropped; extra dropped: event over 240 KB"})
+            json!({"_trimmed": "source context dropped; extra dropped: event over 200 KB"})
         );
 
         let mut huge = event(100, 10, 10);
@@ -997,7 +1013,7 @@ mod tests {
         assert_eq!(kept.len(), 20);
         assert_eq!(
             out["extra"]["_trimmed"],
-            "source context dropped; extra dropped; frames cut to the last 20 per exception: event over 240 KB"
+            "source context dropped; extra dropped; frames cut to the last 20 per exception: event over 200 KB"
         );
     }
 

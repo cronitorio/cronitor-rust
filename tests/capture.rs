@@ -169,7 +169,10 @@ fn huge_and_hostile_values_are_capped_and_the_event_stays_under_one_megabyte() {
         .monitor("capped")
         .series(&big)
         .extra("nested", nested)
-        .fingerprint((0..40).map(|_| big.clone()));
+        // ASCII here: 32 parts of 1024 four-byte characters alone would be
+        // 131 KB, and with the tags the event would lose `extra` to the
+        // 200 KB limit before this test could look at it
+        .fingerprint((0..40).map(|_| "f".repeat(3_000_000)));
     for i in 0..60 {
         options = options.tag(format!("{i}-{big}"), &big);
     }
@@ -216,7 +219,7 @@ fn huge_and_hostile_values_are_capped_and_the_event_stays_under_one_megabyte() {
     );
     for envelope in &envelopes {
         assert!(
-            envelope.event_bytes <= 240 * 1024,
+            envelope.event_bytes <= 200 * 1000,
             "{} bytes",
             envelope.event_bytes
         );
