@@ -47,15 +47,26 @@ const PII_HEADERS: [&str; 12] = [
     "x-envoy-external-address",
 ];
 
-fn has_auth_token(lower: &str) -> bool {
-    lower.split(['-', '_', '.', ' ']).any(|part| part == "auth")
+const AUTH_ALLOWLIST: [&str; 6] = [
+    "author",
+    "authors",
+    "authored",
+    "authority",
+    "authorities",
+    "authuser",
+];
+
+fn has_sensitive_auth(lower: &str) -> bool {
+    lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|part| part.contains("auth") && !AUTH_ALLOWLIST.contains(&part))
 }
 
 fn matches_sensitive_name(lower: &str) -> bool {
     SENSITIVE_NAME_SUBSTRINGS
         .iter()
         .any(|needle| lower.contains(needle))
-        || has_auth_token(lower)
+        || has_sensitive_auth(lower)
 }
 
 pub(crate) fn is_sensitive_header_name(name: &str) -> bool {
@@ -280,11 +291,11 @@ mod tests {
     #[test]
     fn filters_sensitive_query_parameters_without_false_positives() {
         let filtered = filter_query_string(
-            "page=2&token=abc&api_key=k1&api%5Fkey=k2&p%61ssword=pw&pwd=secret&key=raw&sig=s1&code=c1&otp=123456&laptop=ok&jwt=j1&bearer=b1&private_key=pk&access_key=ak&my+auth=a1&author=jane&monkey=ok&zipcode=94107&design=v2&access_token=at&refresh_token=rt&flag",
+            "page=2&token=abc&api_key=k1&api%5Fkey=k2&p%61ssword=pw&pwd=secret&key=raw&sig=s1&code=c1&otp=123456&laptop=ok&jwt=j1&bearer=b1&private_key=pk&access_key=ak&my+auth=a1&authorization=az&authentication=an&authkey=ak1&authcode=ac1&oauth_verifier=ov1&x-authkey=xak&.ASPXAUTH=asp&authcookie=ac2&x-auth=xa&author_auth=aa&author=jane&x-author=bob&authors=ab&authored=yes&authority=gov&authorities=all&authuser=0&monkey=ok&zipcode=94107&design=v2&access_token=at&refresh_token=rt&flag",
         );
         assert_eq!(
             filtered,
-            "page=2&token=[Filtered]&api_key=[Filtered]&api%5Fkey=[Filtered]&p%61ssword=[Filtered]&pwd=[Filtered]&key=[Filtered]&sig=[Filtered]&code=[Filtered]&otp=[Filtered]&laptop=ok&jwt=[Filtered]&bearer=[Filtered]&private_key=[Filtered]&access_key=[Filtered]&my+auth=[Filtered]&author=jane&monkey=ok&zipcode=94107&design=v2&access_token=[Filtered]&refresh_token=[Filtered]&flag"
+            "page=2&token=[Filtered]&api_key=[Filtered]&api%5Fkey=[Filtered]&p%61ssword=[Filtered]&pwd=[Filtered]&key=[Filtered]&sig=[Filtered]&code=[Filtered]&otp=[Filtered]&laptop=ok&jwt=[Filtered]&bearer=[Filtered]&private_key=[Filtered]&access_key=[Filtered]&my+auth=[Filtered]&authorization=[Filtered]&authentication=[Filtered]&authkey=[Filtered]&authcode=[Filtered]&oauth_verifier=[Filtered]&x-authkey=[Filtered]&.ASPXAUTH=[Filtered]&authcookie=[Filtered]&x-auth=[Filtered]&author_auth=[Filtered]&author=jane&x-author=bob&authors=ab&authored=yes&authority=gov&authorities=all&authuser=0&monkey=ok&zipcode=94107&design=v2&access_token=[Filtered]&refresh_token=[Filtered]&flag"
         );
     }
 
@@ -303,12 +314,24 @@ mod tests {
         assert_eq!(sanitize_host("evil example"), None);
 
         let headers = [
+            ("Authorization", "Bearer secret", false),
+            ("Authentication", "secret", false),
             ("Proxy-Authorization", "Basic secret", false),
             ("Ocp-Apim-Subscription-Key", "k1", false),
             ("X_Custom_Key", "k2", false),
             ("X-Auth-Token", "t1", false),
+            ("X-Auth", "xa", false),
+            ("Authkey", "ak", false),
+            ("X-Authkey", "xak", false),
+            ("Authcode", "ac", false),
+            ("Oauth", "oa", false),
+            ("Oauth-Verifier", "ov", false),
+            ("Authcookie", "ck", false),
             ("My_Auth", "a1", false),
+            ("Author", "alice", false),
             ("X-Author", "jane", false),
+            ("X-Goog-Authuser", "0", false),
+            ("Authority", "shop.test", false),
             ("X-Client-IP", "198.51.100.1", false),
             ("X-Cluster-Client-IP", "198.51.100.2", false),
             ("Fastly-Client-IP", "198.51.100.3", false),
@@ -327,12 +350,28 @@ mod tests {
             false,
         );
         assert_eq!(req["url"], "/items");
-        assert_eq!(req["headers"]["proxy-authorization"], "[Filtered]");
-        assert_eq!(req["headers"]["ocp-apim-subscription-key"], "[Filtered]");
-        assert_eq!(req["headers"]["x_custom_key"], "[Filtered]");
-        assert_eq!(req["headers"]["x-auth-token"], "[Filtered]");
-        assert_eq!(req["headers"]["my_auth"], "[Filtered]");
+        for filtered in [
+            "authorization",
+            "authentication",
+            "proxy-authorization",
+            "ocp-apim-subscription-key",
+            "x_custom_key",
+            "x-auth-token",
+            "x-auth",
+            "authkey",
+            "x-authkey",
+            "authcode",
+            "oauth",
+            "oauth-verifier",
+            "authcookie",
+            "my_auth",
+        ] {
+            assert_eq!(req["headers"][filtered], "[Filtered]", "{filtered} leaked");
+        }
+        assert_eq!(req["headers"]["author"], "alice");
         assert_eq!(req["headers"]["x-author"], "jane");
+        assert_eq!(req["headers"]["x-goog-authuser"], "0");
+        assert_eq!(req["headers"]["authority"], "shop.test");
         for dropped in [
             "x-client-ip",
             "x-cluster-client-ip",
@@ -352,7 +391,11 @@ mod tests {
             ("Authorization", "Bearer topsecret", false),
             ("X-Api-Key", "k_live_123", false),
             ("X-Custom", "hello", false),
-            ("Cookie", "session_id=s123; theme=dark", false),
+            (
+                "Cookie",
+                "session_id=s123; .ASPXAUTH=asp; authcookie=ck; author=jane; theme=dark",
+                false,
+            ),
             ("X-Forwarded-For", "198.51.100.7", false),
         ];
 
@@ -391,8 +434,18 @@ mod tests {
         assert_eq!(with_pii["headers"]["x-api-key"], "[Filtered]");
         assert_eq!(with_pii["headers"]["x-forwarded-for"], "198.51.100.7");
         assert_eq!(
+            with_pii["headers"]["cookie"],
+            "session_id=[Filtered]; .ASPXAUTH=[Filtered]; authcookie=[Filtered]; author=jane; theme=dark"
+        );
+        assert_eq!(
             with_pii["cookies"],
-            json!({"session_id": "[Filtered]", "theme": "dark"})
+            json!({
+                "session_id": "[Filtered]",
+                ".ASPXAUTH": "[Filtered]",
+                "authcookie": "[Filtered]",
+                "author": "jane",
+                "theme": "dark"
+            })
         );
         assert_eq!(with_pii["env"], json!({"REMOTE_ADDR": "203.0.113.5"}));
     }

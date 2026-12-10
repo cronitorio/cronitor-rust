@@ -90,7 +90,7 @@ pub(crate) fn truncate_bytes_with_ellipsis(text: &str, max_bytes: usize) -> Stri
 
 /// Format `args` into at most `max_bytes` UTF-8 bytes, appending `...` when truncated.
 #[cfg(any(feature = "tracing", feature = "log"))]
-pub(crate) fn format_bounded(args: fmt::Arguments<'_>, max_bytes: usize) -> String {
+fn format_bounded(args: fmt::Arguments<'_>, max_bytes: usize) -> String {
     struct Bounded {
         buf: String,
         max_bytes: usize,
@@ -99,6 +99,9 @@ pub(crate) fn format_bounded(args: fmt::Arguments<'_>, max_bytes: usize) -> Stri
 
     impl Write for Bounded {
         fn write_str(&mut self, text: &str) -> fmt::Result {
+            if self.truncated {
+                return Ok(());
+            }
             let remaining = self.max_bytes.saturating_sub(self.buf.len());
             if text.len() > remaining {
                 let mut end = remaining;
@@ -107,7 +110,7 @@ pub(crate) fn format_bounded(args: fmt::Arguments<'_>, max_bytes: usize) -> Stri
                 }
                 self.buf.push_str(&text[..end]);
                 self.truncated = true;
-                return Err(fmt::Error);
+                return Ok(());
             }
             self.buf.push_str(text);
             Ok(())
@@ -133,7 +136,7 @@ pub(crate) fn format_bounded(args: fmt::Arguments<'_>, max_bytes: usize) -> Stri
 }
 
 /// Bounded `Display` formatting that catches panics.
-#[cfg(feature = "tracing")]
+#[cfg(any(feature = "tracing", feature = "log"))]
 pub(crate) fn display_text_bounded<T: Display + ?Sized>(value: &T, max_bytes: usize) -> String {
     with_sdk_formatting(|| {
         panic::catch_unwind(AssertUnwindSafe(|| {
@@ -193,6 +196,28 @@ mod tests {
             "\u{e9}..."
         );
         assert_eq!(format_bounded(format_args!("exact"), 5), "exact");
+
+        struct UnwrapWrites;
+        impl Display for UnwrapWrites {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                for _ in 0..4 {
+                    f.write_str("abcd").unwrap();
+                }
+                Ok(())
+            }
+        }
+        assert_eq!(
+            format_bounded(format_args!("{UnwrapWrites}"), 8),
+            "abcda..."
+        );
+
+        struct PanickingDisplay;
+        impl Display for PanickingDisplay {
+            fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
+                panic!("display boom");
+            }
+        }
+        assert!(display_text_bounded(&PanickingDisplay, 16).starts_with("<unprintable "));
     }
 
     #[cfg(any(feature = "tracing", feature = "log"))]

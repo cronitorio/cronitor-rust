@@ -11,7 +11,7 @@ use serde_json::{Map, Value};
 
 use crate::capture::MAX_MESSAGE_LENGTH;
 use crate::scope::{add_breadcrumb, Breadcrumb};
-use crate::util::{format_bounded, in_sdk, is_sdk_target, with_in_sdk};
+use crate::util::{display_text_bounded, in_sdk, is_sdk_target, with_in_sdk};
 use crate::{Client, Level};
 
 /// A [`log::Log`] wrapper that forwards records to an inner logger while
@@ -63,7 +63,7 @@ impl log::Log for Logger {
         if !in_sdk() && !is_sdk_target(target) {
             with_in_sdk(|| match record.level() {
                 log::Level::Error => {
-                    let message = format_bounded(*record.args(), MAX_MESSAGE_LENGTH);
+                    let message = display_text_bounded(record.args(), MAX_MESSAGE_LENGTH);
                     let mut extra = Map::new();
                     if let Some(file) = record.file() {
                         let location = match record.line() {
@@ -82,14 +82,14 @@ impl log::Log for Logger {
                 }
                 log::Level::Warn => {
                     add_breadcrumb(
-                        Breadcrumb::new(format_bounded(*record.args(), MAX_MESSAGE_LENGTH))
+                        Breadcrumb::new(display_text_bounded(record.args(), MAX_MESSAGE_LENGTH))
                             .category(target)
                             .level(Level::Warning),
                     );
                 }
                 log::Level::Info => {
                     add_breadcrumb(
-                        Breadcrumb::new(format_bounded(*record.args(), MAX_MESSAGE_LENGTH))
+                        Breadcrumb::new(display_text_bounded(record.args(), MAX_MESSAGE_LENGTH))
                             .category(target)
                             .level(Level::Info),
                     );
@@ -102,5 +102,51 @@ impl log::Log for Logger {
 
     fn flush(&self) {
         self.inner.flush();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    use log::Log;
+
+    use super::*;
+    use crate::Config;
+
+    #[test]
+    fn panicking_display_still_forwards_to_inner_logger() {
+        struct RecordingInner(Arc<AtomicBool>);
+        impl Log for RecordingInner {
+            fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+                true
+            }
+            fn log(&self, _: &log::Record<'_>) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+            fn flush(&self) {}
+        }
+
+        struct PanickingDisplay;
+        impl fmt::Display for PanickingDisplay {
+            fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
+                panic!("boom");
+            }
+        }
+
+        let forwarded = Arc::new(AtomicBool::new(false));
+        let logger = Logger::new(
+            Client::new(Config::new()),
+            RecordingInner(forwarded.clone()),
+        );
+        logger.log(
+            &log::Record::builder()
+                .args(format_args!("{PanickingDisplay}"))
+                .level(log::Level::Error)
+                .target("app::test")
+                .build(),
+        );
+        assert!(forwarded.load(Ordering::SeqCst));
     }
 }
