@@ -279,14 +279,48 @@ impl Frame {
     }
 }
 
-/// The frames of `backtrace` as event JSON, oldest call first, without this
-/// crate's own frames. With `panic`, the frames between the panic and the
-/// panic hook are left out too.
-pub(crate) fn frames(backtrace: &Backtrace, panic: bool, rules: &Rules) -> Vec<Value> {
-    if backtrace.status() != BacktraceStatus::Captured {
-        return Vec::new();
+/// A stack as it was recorded where an error was captured or a panic
+/// began, not yet turned into frames.
+///
+/// Recording a stack walks it and no more. Naming its functions makes the
+/// process read its own debug information, which takes 100 ms and more the
+/// first time, and the source files are read for the context lines. That
+/// work is [`Recorded::frames`], for the thread that sends the event.
+#[derive(Debug)]
+pub(crate) struct Recorded {
+    backtrace: Backtrace,
+    panic: bool,
+    rules: Rules,
+}
+
+impl Recorded {
+    /// The stack of the caller.
+    pub(crate) fn here(rules: Rules) -> Self {
+        Self {
+            backtrace: Backtrace::force_capture(),
+            panic: false,
+            rules,
+        }
     }
-    frames_json(&backtrace.to_string(), panic, rules)
+
+    /// A stack that a panic hook recorded.
+    pub(crate) fn of_panic(backtrace: Backtrace, rules: Rules) -> Self {
+        Self {
+            backtrace,
+            panic: true,
+            rules,
+        }
+    }
+
+    /// The frames as event JSON, oldest call first, without this crate's
+    /// own frames. For a panic the frames between the panic and the panic
+    /// hook are left out too. Empty when no frame is the application's.
+    pub(crate) fn frames(&self) -> Vec<Value> {
+        if self.backtrace.status() != BacktraceStatus::Captured {
+            return Vec::new();
+        }
+        frames_json(&self.backtrace.to_string(), self.panic, &self.rules)
+    }
 }
 
 /// The event JSON for the text of a `Backtrace`.

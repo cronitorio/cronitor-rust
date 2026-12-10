@@ -65,6 +65,10 @@ old group stops receiving events and can be resolved.
   events in it had been rate limited, rejected or lost to a network error, which is not
   what the README said. A caller that treats `false` as "timed out" now also gets it for
   lost events.
+- The stack of an event is recorded where the error is captured and resolved (function
+  names, files, source lines) on the background thread that sends it. In 3.0.0 the first
+  `capture_error` of a process blocked its caller for 130 to 440 ms while the process
+  read its own debug information; it now returns in under a millisecond.
 
 ### Fixed
 

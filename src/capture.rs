@@ -20,7 +20,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde_json::{json, Map, Value};
 
 use crate::ingest::{format_timestamp, sdk_info};
-use crate::stack;
+use crate::stack::{self, Recorded};
 use crate::util::{display_text, truncate};
 use crate::{Client, Monitor};
 
@@ -404,7 +404,9 @@ impl Client {
     /// `client.capture_error(&*error, ...)` or `error.as_ref()`.
     ///
     /// The event is sent from a background thread; this call never blocks on
-    /// the network and never panics.
+    /// the network and never panics. The stack is only recorded here: the
+    /// background thread looks up its function names and source lines,
+    /// which takes 100 ms and more the first time in a process.
     pub fn capture_error<E>(&self, error: &E, options: CaptureOptions) -> Option<String>
     where
         E: StdError + ?Sized,
@@ -424,17 +426,10 @@ impl Client {
         if !self.transport.ready() {
             return None;
         }
-        let rules = stack::Rules::new(&self.config);
-        let frames = stack::frames(&Backtrace::force_capture(), false, &rules);
+        let stack = Recorded::here(stack::Rules::new(&self.config));
         let (module, name) = type_of(error);
         let text = display_text(error);
-        let mut values = vec![exception_value(
-            &name,
-            module,
-            &text,
-            Mechanism::MANUAL,
-            frames,
-        )];
+        let mut values = vec![exception_value(&name, module, &text, Mechanism::MANUAL)];
         let mut cause = error.source();
         while let Some(error) = cause.filter(|_| values.len() < MAX_CHAINED_ERRORS) {
             values.push(exception_value(
@@ -442,14 +437,13 @@ impl Client {
                 None,
                 &display_text(error),
                 Mechanism::MANUAL,
-                Vec::new(),
             ));
             cause = error.source();
         }
         values.reverse();
         let (event_id, mut event) = self.base_event(options, Level::Error, bound);
         event.insert("exception".into(), json!({"values": values}));
-        let event_id = self.submit(event_id, event)?;
+        let event_id = self.submit(event_id, event, Some(stack))?;
         remember_captured(&text);
         Some(event_id)
     }
@@ -481,29 +475,28 @@ impl Client {
                 Failure::Panic(_) => Level::Fatal,
             };
             let mut value = text;
-            let (module, name, frames) = match &failure {
+            let (module, name, stack) = match &failure {
                 Failure::Error { type_name, causes } => {
                     let (module, name) = match unboxed(type_name) {
                         dynamic if dynamic.starts_with("dyn ") => (None, "Error"),
                         concrete => split_type_name(concrete),
                     };
                     value = causes.as_deref().unwrap_or(text);
-                    let stack = Backtrace::force_capture();
-                    (module, name, stack::frames(&stack, false, &rules))
+                    (module, name, Recorded::here(rules))
                 }
                 Failure::Panic(panic) => {
-                    let frames = match take_panic_stack(panic) {
-                        Some(stack) => stack::frames(&stack, true, &rules),
-                        None => stack::frames(&Backtrace::force_capture(), false, &rules),
+                    let stack = match take_panic_stack(panic) {
+                        Some(stack) => Recorded::of_panic(stack, rules),
+                        None => Recorded::here(rules),
                     };
-                    (None, "panic", frames)
+                    (None, "panic", stack)
                 }
             };
-            let values = [exception_value(name, module, value, Mechanism::JOB, frames)];
+            let values = [exception_value(name, module, value, Mechanism::JOB)];
             let options = CaptureOptions::new().series(series);
             let (event_id, mut event) = self.base_event(options, level, Some((monitor, env)));
             event.insert("exception".into(), json!({"values": values}));
-            let event_id = self.submit(event_id, event)?;
+            let event_id = self.submit(event_id, event, Some(stack))?;
             remember_captured(text);
             Some(event_id)
         });
@@ -556,12 +549,19 @@ impl Client {
             "message".into(),
             json!({"formatted": truncate(message, MAX_MESSAGE_LENGTH)}),
         );
-        self.submit(event_id, event)
+        self.submit(event_id, event, None)
     }
 
-    fn submit(&self, event_id: String, event: Map<String, Value>) -> Option<String> {
+    /// Queue an event. `stack` is the stack of its newest exception, for
+    /// the sending thread to turn into frames.
+    fn submit(
+        &self,
+        event_id: String,
+        event: Map<String, Value>,
+        stack: Option<Recorded>,
+    ) -> Option<String> {
         self.transport
-            .submit_event(&event_id, Value::Object(event))
+            .submit_event(&event_id, Value::Object(event), stack)
             .then_some(event_id)
     }
 
@@ -674,14 +674,8 @@ fn guarded(capture: impl FnOnce() -> Option<String>) -> Option<String> {
     })
 }
 
-/// One entry of `exception.values`. `frames` are oldest call first.
-fn exception_value(
-    name: &str,
-    module: Option<&str>,
-    value: &str,
-    mechanism: Mechanism,
-    frames: Vec<Value>,
-) -> Value {
+/// One entry of `exception.values`, without its stack.
+fn exception_value(name: &str, module: Option<&str>, value: &str, mechanism: Mechanism) -> Value {
     let mut out = Map::new();
     out.insert("type".into(), json!(truncate(name, MAX_TYPE_LENGTH)));
     out.insert("value".into(), json!(truncate(value, MAX_VALUE_LENGTH)));
@@ -695,9 +689,6 @@ fn exception_value(
             "handled": mechanism.handled,
         }),
     );
-    if !frames.is_empty() {
-        out.insert("stacktrace".into(), json!({"frames": frames}));
-    }
     Value::Object(out)
 }
 

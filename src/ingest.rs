@@ -18,6 +18,7 @@ use flate2::Compression;
 use serde_json::{json, Map, Value};
 
 use crate::http::describe_transport;
+use crate::stack::Recorded;
 use crate::util::Secret;
 use crate::Config;
 
@@ -124,6 +125,22 @@ pub(crate) fn format_timestamp(time: SystemTime) -> String {
         rem % 60,
         since_epoch.subsec_micros()
     )
+}
+
+/// `event` with the frames of `stack` in its newest exception, which is the
+/// last of `exception.values`. A stack without frames adds nothing.
+fn with_stack(mut event: Value, stack: Option<Recorded>) -> Value {
+    let frames = stack.map(|stack| stack.frames()).unwrap_or_default();
+    let newest = event
+        .get_mut("exception")
+        .and_then(|exception| exception.get_mut("values"))
+        .and_then(Value::as_array_mut)
+        .and_then(|values| values.last_mut())
+        .and_then(Value::as_object_mut);
+    if let (Some(newest), false) = (newest, frames.is_empty()) {
+        newest.insert("stacktrace".into(), json!({"frames": frames}));
+    }
+    event
 }
 
 /// The event as JSON, trimmed to at most [`MAX_EVENT_BYTES`] when possible.
@@ -265,9 +282,12 @@ pub(crate) fn retry_after(rate_limits: Option<&str>, retry_after: Option<&str>) 
 }
 
 enum Item {
+    /// An event and the stack of its newest exception. The worker turns the
+    /// stack into frames and the event into bytes, off the caller's thread.
     Event {
         event_id: String,
-        payload: Vec<u8>,
+        event: Value,
+        stack: Option<Recorded>,
     },
     /// Answer when every item queued before this one has been handled:
     /// `true` when no event was lost. With `report` the count of lost
@@ -334,20 +354,24 @@ impl Transport {
         false
     }
 
-    /// Queue one event. Returns false when it was not queued.
-    pub(crate) fn submit_event(&self, event_id: &str, event: Value) -> bool {
+    /// Queue one event, with the stack of its newest exception if it has
+    /// one. Returns false when it was not queued.
+    pub(crate) fn submit_event(
+        &self,
+        event_id: &str,
+        event: Value,
+        stack: Option<Recorded>,
+    ) -> bool {
         if !self.ready() {
             return false;
         }
-        let Some(payload) = event_bytes(event) else {
-            return false;
-        };
         let Some(queue) = self.queue() else {
             return false;
         };
         let item = Item::Event {
             event_id: event_id.to_string(),
-            payload,
+            event,
+            stack,
         };
         match queue.try_send(item) {
             Ok(()) => true,
@@ -457,9 +481,15 @@ impl Worker {
     fn run(mut self, queue: Receiver<Item>) {
         for item in queue {
             match item {
-                Item::Event { event_id, payload } => {
-                    let accepted =
-                        panic::catch_unwind(AssertUnwindSafe(|| self.deliver(&event_id, &payload)));
+                Item::Event {
+                    event_id,
+                    event,
+                    stack,
+                } => {
+                    let accepted = panic::catch_unwind(AssertUnwindSafe(|| {
+                        let payload = event_bytes(with_stack(event, stack));
+                        payload.is_some_and(|payload| self.deliver(&event_id, &payload))
+                    }));
                     if accepted.is_err() {
                         log::warn!(
                             "Cronitor could not send an envelope: the ingest thread panicked."
