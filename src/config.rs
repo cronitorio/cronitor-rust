@@ -26,7 +26,8 @@ pub const DEFAULT_INGEST_TIMEOUT: Duration = Duration::from_secs(5);
 /// | `ingest_timeout` | `CRONITOR_INGEST_TIMEOUT` (seconds, default 5) |
 /// | `release`     | `CRONITOR_RELEASE`     |
 ///
-/// `capture_exceptions` (default `true`) has no environment variable.
+/// `capture_exceptions` and `panic_hook` (both default `true`) have no
+/// environment variables.
 ///
 /// Settings can also be set in code with the builder-style methods.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,6 +42,7 @@ pub struct Config {
     ingest_timeout: Duration,
     release: Option<String>,
     capture_exceptions: bool,
+    panic_hook: bool,
 }
 
 impl Default for Config {
@@ -64,6 +66,7 @@ impl Config {
             ingest_timeout: DEFAULT_INGEST_TIMEOUT,
             release: None,
             capture_exceptions: true,
+            panic_hook: true,
         }
     }
 
@@ -92,6 +95,7 @@ impl Config {
                 .unwrap_or(DEFAULT_INGEST_TIMEOUT),
             release: env_var("CRONITOR_RELEASE"),
             capture_exceptions: true,
+            panic_hook: true,
         }
     }
 
@@ -166,6 +170,16 @@ impl Config {
         self
     }
 
+    /// Whether [`crate::Client::new`] installs the process-wide panic hook
+    /// (default `true`).
+    ///
+    /// When set to `false`, creating a client neither installs the panic hook
+    /// nor changes the client used by an already installed hook.
+    pub fn with_panic_hook(mut self, panic_hook: bool) -> Self {
+        self.panic_hook = panic_hook;
+        self
+    }
+
     /// The configured API key, if any.
     pub fn api_key(&self) -> Option<&str> {
         self.api_key.as_deref()
@@ -215,6 +229,11 @@ impl Config {
     /// Whether failed jobs are captured by default.
     pub fn capture_exceptions(&self) -> bool {
         self.capture_exceptions
+    }
+
+    /// Whether [`crate::Client::new`] installs the process-wide panic hook.
+    pub fn panic_hook(&self) -> bool {
+        self.panic_hook
     }
 }
 

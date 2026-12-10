@@ -8,12 +8,12 @@ thread_local! {
     static IN_SDK_FORMATTING: Cell<usize> = const { Cell::new(0) };
 }
 
-/// True while the SDK is formatting a user value inside an internal `catch_unwind`.
+/// True while the SDK is inside an internal `catch_unwind` (such as capture or formatting).
 pub(crate) fn in_sdk_formatting() -> bool {
     IN_SDK_FORMATTING.try_with(Cell::get).unwrap_or(0) > 0
 }
 
-/// Run `f` while marking the current thread as inside internal SDK formatting,
+/// Run `f` while marking the current thread as inside an internal SDK `catch_unwind`,
 /// so the global panic hook ignores panics that the SDK catches itself.
 pub(crate) fn with_sdk_formatting<R>(f: impl FnOnce() -> R) -> R {
     struct Guard;

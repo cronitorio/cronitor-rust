@@ -15,9 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   runtime.
 - Default `contexts.os`, `contexts.device`, and `contexts.runtime` on every captured event
   (overridable by scope contexts of the same name).
-- Global panic capture via `Client::install_panic_hook`, chained before any previously
-  installed panic hook, re-armable if another library replaces the hook, and deduplicated
-  with `Client::job` panic capture.
+- Global panic capture, installed by default by `Client::new` (and `Client::from_env` /
+  `Client::default`) and disableable with `Config::with_panic_hook(false)` (with
+  `Config::panic_hook()` getter). Chained before any previously installed panic hook,
+  deduplicated with `Client::job` panic capture, and explicitly selectable or re-armable
+  via `Client::install_panic_hook`.
 - Optional `anyhow` Cargo feature adding `Client::capture_anyhow` and
   `Monitor::capture_anyhow`, preserving `error.chain()` and using the error's own captured
   backtrace when available (e.g. with `RUST_LIB_BACKTRACE=1`).

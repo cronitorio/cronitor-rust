@@ -548,9 +548,11 @@ impl Worker {
         for item in queue {
             match item {
                 Item::Event { event_id, payload } => {
-                    let sent = panic::catch_unwind(AssertUnwindSafe(|| {
-                        self.deliver(&event_id, &payload);
-                    }));
+                    let sent = crate::util::with_sdk_formatting(|| {
+                        panic::catch_unwind(AssertUnwindSafe(|| {
+                            self.deliver(&event_id, &payload);
+                        }))
+                    });
                     if sent.is_err() {
                         log::warn!(
                             "Cronitor could not send an envelope: the ingest thread panicked."

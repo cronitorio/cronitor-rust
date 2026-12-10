@@ -20,7 +20,8 @@ fn client_for(server: &MockServer, ingest_key: &str) -> Client {
     Client::new(
         Config::new()
             .with_ingest_key(ingest_key)
-            .with_ingest_url(server.base_url()),
+            .with_ingest_url(server.base_url())
+            .with_panic_hook(false),
     )
 }
 
