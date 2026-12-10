@@ -313,3 +313,50 @@ fn configure_scope_keeps_nested_writes_and_visible_scope_during_captures() {
     let crumbs = events[1]["breadcrumbs"]["values"].as_array().unwrap();
     assert_eq!(crumbs.last().unwrap()["message"], "nested-crumb");
 }
+
+/// The README's pattern for code that does not run inside the request's
+/// future (`spawn_blocking`, `web::block`, a plain thread): carry the scope
+/// over with `with_scope`. What that code writes stays in the copy.
+#[test]
+fn a_scope_carried_into_a_thread_keeps_that_threads_writes_out_of_the_process_scope() {
+    let key = "20000000000000000000000000000077";
+    let server = MockServer::start();
+    common::collect_envelopes(&server, "/e", 200);
+    let client = client_for(&server, key);
+
+    let request = with_scope(
+        |scope| scope.set_tag("carried_request", "req-77"),
+        Scope::current,
+    );
+    let worker = client.clone();
+    std::thread::spawn(move || {
+        with_scope(
+            |scope| *scope = request,
+            || {
+                configure_scope(|scope| {
+                    scope.set_user(Some(User::new().id("carried-user-77")));
+                });
+                add_breadcrumb(Breadcrumb::new("carried breadcrumb 77"));
+                worker.capture_message("carried 77", CaptureOptions::new());
+            },
+        )
+    })
+    .join()
+    .unwrap();
+    client.capture_message("after 77", CaptureOptions::new());
+    assert!(client.flush(FLUSH));
+
+    let events = common::events(key);
+    assert_eq!(events.len(), 2);
+    let carried = &events[0];
+    assert_eq!(carried["tags"]["carried_request"], "req-77");
+    assert_eq!(carried["user"]["id"], "carried-user-77");
+    let after = &events[1];
+    assert!(after["tags"].get("carried_request").is_none());
+    assert_ne!(after["user"]["id"], "carried-user-77");
+    let crumbs = after["breadcrumbs"]["values"].as_array();
+    assert!(!crumbs
+        .into_iter()
+        .flatten()
+        .any(|crumb| crumb["message"] == "carried breadcrumb 77"));
+}

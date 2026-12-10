@@ -280,6 +280,20 @@ tokio::spawn(
 );
 ```
 
+A scope does not follow work that leaves the current thread or future by itself. Code in `tokio::spawn` without `bind_scope`, `tokio::task::spawn_blocking`, actix-web's `web::block`, or a `std::thread` sees the **process-wide** scope, and what it sets there (a user, tags, breadcrumbs) appears on every later event of the process, including those of other requests. Carry the scope over:
+
+```rust
+use cronitor::{with_scope, Scope};
+
+let scope = Scope::current();
+tokio::task::spawn_blocking(move || {
+    with_scope(|current| *current = scope, || {
+        // captures, breadcrumbs and `configure_scope` here use the copy
+        do_blocking_work()
+    })
+});
+```
+
 #### Global panic capture
 
 Creating a client with `Client::new` (including `Client::from_env()` and `Client::default()`) installs a process-wide panic hook automatically:
