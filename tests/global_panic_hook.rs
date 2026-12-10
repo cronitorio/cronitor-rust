@@ -5,8 +5,9 @@ use std::future::Future;
 use std::panic::{self, AssertUnwindSafe};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
+use std::time::Duration;
 
 use cronitor::{
     configure_scope, with_scope, CaptureOptions, Client, Config, Level, Scope, ScopeFutureExt, User,
@@ -59,8 +60,11 @@ fn panic_site_in_future() {
     panic!("boom from bound task");
 }
 
+static HOOK_LOCK: Mutex<()> = Mutex::new(());
+
 #[test]
 fn global_panic_hook_sends_one_fatal_event_with_scope_and_dedupes_with_job() {
+    let _guard = HOOK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     static PREVIOUS_HITS: AtomicUsize = AtomicUsize::new(0);
     let previous = panic::take_hook();
     panic::set_hook(Box::new(move |info| {
@@ -190,7 +194,8 @@ fn global_panic_hook_sends_one_fatal_event_with_scope_and_dedupes_with_job() {
     assert_eq!(events2.len(), 2);
     assert_eq!(events2[1]["exception"]["values"][0]["value"], "after rearm");
 
-    // 5. capture_error + panic with the same text in a job sends only the captured error.
+    // 5. capture_error + panic with the same text in a job sends both the handled error and the
+    //    fatal panic, without Client::job adding a third event.
     let deduped = panic::catch_unwind(AssertUnwindSafe(|| {
         client2.job::<(), String, _>("dedup-job", || {
             client2.capture_error(&Plain("same-job-error"), CaptureOptions::new());
@@ -202,8 +207,15 @@ fn global_panic_hook_sends_one_fatal_event_with_scope_and_dedupes_with_job() {
         .into_iter()
         .filter(|e| e["exception"]["values"][0]["value"] == "same-job-error")
         .collect();
-    assert_eq!(same_text.len(), 1);
+    assert_eq!(same_text.len(), 2);
     assert_eq!(same_text[0]["exception"]["values"][0]["type"], "Plain");
+    assert_eq!(same_text[0]["level"], "error");
+    assert_eq!(same_text[1]["exception"]["values"][0]["type"], "panic");
+    assert_eq!(same_text[1]["level"], "fatal");
+    assert_eq!(
+        same_text[1]["exception"]["values"][0]["mechanism"]["type"],
+        "panic"
+    );
 
     // 6. Non-string job panic keeps "job panicked" value and sends once.
     let non_str = panic::catch_unwind(AssertUnwindSafe(|| {
@@ -248,4 +260,38 @@ fn global_panic_hook_sends_one_fatal_event_with_scope_and_dedupes_with_job() {
         .find(|e| e["exception"]["values"][0]["value"] == "boom-in-configure")
         .expect("panic inside configure_scope captured");
     assert_eq!(cfg_event["tags"]["before_panic"], "yes");
+}
+
+#[test]
+fn repeated_install_panic_hook_keeps_chain_bounded() {
+    let _guard = HOOK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    panic::set_hook(Box::new(|_| {}));
+
+    let key = "30000000000000000000000000000003";
+    let server = MockServer::start();
+    common::collect_envelopes(&server, "/e", 200);
+    let client = Client::new(
+        Config::new()
+            .with_ingest_key(key)
+            .with_ingest_url(server.base_url()),
+    );
+    for _ in 0..100_000 {
+        client.install_panic_hook();
+    }
+
+    let caught = std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(|| panic::catch_unwind(|| panic!("bounded-hook-chain")).is_err())
+        .unwrap()
+        .join()
+        .unwrap();
+    assert!(caught);
+    assert!(client.flush(Duration::from_secs(5)));
+
+    let events: Vec<_> = common::events(key)
+        .into_iter()
+        .filter(|e| e["exception"]["values"][0]["value"] == "bounded-hook-chain")
+        .collect();
+    assert_eq!(events.len(), 1);
+    panic::set_hook(Box::new(|_| {}));
 }

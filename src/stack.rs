@@ -168,8 +168,36 @@ fn select(mut frames: Vec<RawFrame>, panic: bool) -> Vec<RawFrame> {
 }
 
 fn is_anyhow_frame(function: &str) -> bool {
-    let path = function.trim_start_matches('<');
-    path.starts_with("anyhow::") || function.contains(" as anyhow::")
+    let Some(rest) = function.strip_prefix('<') else {
+        return function.starts_with("anyhow::");
+    };
+    let bytes = rest.as_bytes();
+    let mut depth = 1usize;
+    let mut as_start = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'<' => depth += 1,
+            b'>' if i == 0 || bytes[i - 1] != b'-' => {
+                depth -= 1;
+                if depth == 0 {
+                    let owner = match as_start {
+                        Some(start) => &rest[start..i],
+                        None => &rest[..i],
+                    };
+                    return owner.starts_with("anyhow::");
+                }
+            }
+            b' ' if depth == 1 && as_start.is_none() && rest[i..].starts_with(" as ") => {
+                as_start = Some(i + 4);
+                i += 4;
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    false
 }
 
 #[cfg(feature = "anyhow")]
@@ -192,10 +220,7 @@ fn select_anyhow(mut frames: Vec<RawFrame>) -> Vec<RawFrame> {
     let mut skip = None;
     for (index, frame) in frames.iter().enumerate() {
         let app = in_app(&frame.function, frame.file.as_deref());
-        if is_sdk_frame(&frame.function)
-            || is_anyhow_frame(&frame.function)
-            || (!app && is_anyhow_machinery(&frame.function))
-        {
+        if is_sdk_frame(&frame.function) || (!app && is_anyhow_machinery(&frame.function)) {
             skip = Some(index);
         } else if app {
             break;
@@ -230,8 +255,7 @@ fn in_app(function: &str, file: Option<&str>) -> bool {
         if library.iter().any(|part| file.contains(part)) {
             return false;
         }
-    }
-    if is_anyhow_frame(function) {
+    } else if is_anyhow_frame(function) {
         return false;
     }
     let path = function
@@ -480,6 +504,11 @@ mod tests {
             "<E as anyhow::context::ext::StdError>::ext_context",
             None
         ));
+        assert!(in_app(
+            "<anyhow::Error as myapp::Report>::report",
+            Some("src/report.rs")
+        ));
+        assert!(in_app("<anyhow::Error as myapp::Report>::report", None));
         assert!(!in_app(
             "dep::f",
             Some("/usr/local/cargo/git/checkouts/dep-123/src/lib.rs")
@@ -553,13 +582,21 @@ mod tests {
    0: <std::backtrace::Backtrace>::create
    1: anyhow::error::<impl core::convert::From<E> for anyhow::Error>::from
    2: <E as anyhow::context::ext::StdError>::ext_context
-   3: myapp::load_orders
-   4: myapp::main
+   3: <anyhow::Error as myapp::Report>::report
+   4: myapp::load_orders
+   5: myapp::main
 ";
         let functions: Vec<String> = select_anyhow(parse(text))
             .into_iter()
             .map(|f| f.function)
             .collect();
-        assert_eq!(functions, ["myapp::main", "myapp::load_orders"]);
+        assert_eq!(
+            functions,
+            [
+                "myapp::main",
+                "myapp::load_orders",
+                "<anyhow::Error as myapp::Report>::report",
+            ]
+        );
     }
 }
