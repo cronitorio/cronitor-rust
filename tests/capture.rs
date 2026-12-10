@@ -2,6 +2,7 @@ mod common;
 
 use std::time::{Duration, Instant};
 
+use common::Build;
 use cronitor::{CaptureOptions, Client, Config, Level};
 use httpmock::prelude::*;
 use serde_json::{json, Value};
@@ -44,14 +45,15 @@ fn capture_message_posts_a_gzipped_envelope_with_the_sentry_headers() {
         "application/x-sentry-envelope"
     );
     assert_eq!(envelope.headers["content-encoding"], "gzip");
-    assert_eq!(envelope.headers["user-agent"], "cronitor-rust");
+    assert_eq!(envelope.headers["user-agent"], cronitor::USER_AGENT);
     assert_eq!(
-        envelope.headers["x-sentry-auth"],
+        envelope.headers["authorization"],
         format!(
             "Sentry sentry_key={key}, sentry_version=7, sentry_client=cronitor-rust/{}",
             env!("CARGO_PKG_VERSION")
         )
     );
+    assert!(!envelope.headers.contains_key("x-sentry-auth"));
     let sdk = json!({"name": "cronitor-rust", "version": env!("CARGO_PKG_VERSION")});
     assert_eq!(envelope.header["event_id"], event_id.as_str());
     assert_eq!(envelope.header["sdk"], sdk);
@@ -168,7 +170,10 @@ fn huge_and_hostile_values_are_capped_and_the_event_stays_under_one_megabyte() {
         .monitor("capped")
         .series(&big)
         .extra("nested", nested)
-        .fingerprint((0..40).map(|_| big.clone()));
+        // ASCII here: 32 parts of 1024 four-byte characters alone would be
+        // 131 KB, and with the tags the event would lose `extra` to the
+        // 200 KB limit before this test could look at it
+        .fingerprint((0..40).map(|_| "f".repeat(3_000_000)));
     for i in 0..60 {
         options = options.tag(format!("{i}-{big}"), &big);
     }
@@ -206,11 +211,63 @@ fn huge_and_hostile_values_are_capped_and_the_event_stays_under_one_megabyte() {
         "<nested too deeply>"
     );
 
+    // 3 MB of `extra` in one value: the server keeps 1000 characters of a value
     let trimmed = &envelopes[1].event;
+    assert_eq!(chars(&trimmed["extra"]["blob"]), 1000);
     assert_eq!(
-        trimmed["extra"],
-        json!({"_trimmed": "extra dropped: event over 900 KB"})
+        trimmed["extra"]["_trimmed"],
+        "1 extra value cut to 1000 characters"
     );
+    for envelope in &envelopes {
+        assert!(
+            envelope.event_bytes <= 200 * 1000,
+            "{} bytes",
+            envelope.event_bytes
+        );
+    }
+}
+
+#[test]
+fn flush_is_true_only_when_every_event_was_accepted() {
+    let key = "00000000000000000000000000000011";
+    let server = MockServer::start();
+    let client = client_for(&server, key);
+    let answer = |status: u16| {
+        server.mock(|when, then| {
+            when.method(POST).path("/e");
+            then.status(status);
+        })
+    };
+    let capture = |text: &str| client.capture_message(text, CaptureOptions::new()).unwrap();
+
+    let mut accepted = answer(200);
+    capture("accepted");
+    assert!(client.flush(FLUSH));
+    accepted.delete();
+
+    let mut failing = answer(500);
+    capture("refused");
+    capture("refused too");
+    assert!(!client.flush(FLUSH), "two events were not accepted");
+    assert!(client.flush(FLUSH), "they are reported once");
+    failing.delete();
+
+    let mut accepted = answer(200);
+    capture("accepted again");
+    assert!(client.flush(FLUSH));
+    accepted.delete();
+
+    let limited = server.mock(|when, then| {
+        when.method(POST).path("/e");
+        then.status(429).header("Retry-After", "30");
+    });
+    capture("rate limited");
+    assert!(!client.flush(FLUSH));
+    capture("dropped while rate limited");
+    assert!(!client.flush(FLUSH));
+    assert_eq!(limited.hits(), 1);
+    // every clone of a client shares the queue and so the answer
+    assert!(client.clone().flush(FLUSH));
 }
 
 #[test]
@@ -229,7 +286,7 @@ fn envelope_posts_do_not_follow_redirects() {
     client
         .capture_message("hello", CaptureOptions::new())
         .unwrap();
-    assert!(client.flush(FLUSH));
+    assert!(!client.flush(FLUSH), "a redirect is not an accepted event");
     assert_eq!(redirect.hits(), 1);
     assert_eq!(elsewhere.hits(), 0);
 }
@@ -249,7 +306,7 @@ fn a_rate_limited_client_drops_events_without_sending_them() {
     client
         .capture_message("second", CaptureOptions::new())
         .unwrap();
-    assert!(client.flush(FLUSH));
+    assert!(!client.flush(FLUSH));
     assert_eq!(limited.hits(), 1);
 }
 
@@ -319,7 +376,10 @@ fn envelopes_time_out_after_the_ingest_timeout() {
         .capture_message("slow", CaptureOptions::new())
         .unwrap();
     let started = Instant::now();
-    assert!(client.flush(Duration::from_secs(3)));
+    assert!(
+        !client.flush(Duration::from_secs(3)),
+        "the queue is empty but the event was not accepted"
+    );
     assert!(
         started.elapsed() < Duration::from_secs(2),
         "{:?}",
@@ -415,25 +475,180 @@ fn capture_error_sends_the_chain_oldest_first_with_the_call_site_stack() {
             .contains("capture_error_sends_the_chain"),
         "the newest frame is the caller: {functions:?}"
     );
-    assert_eq!(call_site["filename"], "tests/capture.rs");
-    assert_eq!(call_site["abs_path"], "tests/capture.rs");
     assert_eq!(call_site["in_app"], true);
-    assert!(call_site["lineno"].as_u64().unwrap() > 1);
-    assert!(
-        call_site["context_line"]
-            .as_str()
-            .unwrap()
-            .contains("client.capture_error(&error"),
-        "{call_site}"
-    );
-    assert_eq!(call_site["pre_context"].as_array().unwrap().len(), 5);
-    assert_eq!(call_site["post_context"].as_array().unwrap().len(), 5);
     assert!(call_site.get("vars").is_none());
+    let build = common::build();
+    if build == Build::Lines {
+        // the functions of such a build have names without a path
+        assert!(call_site.get("module").is_none(), "{call_site}");
+    } else {
+        assert_eq!(call_site["module"], "capture");
+    }
+    if build == Build::Bare {
+        for key in ["filename", "abs_path", "lineno", "context_line"] {
+            assert!(call_site.get(key).is_none(), "{key} in {call_site}");
+        }
+    } else {
+        assert_eq!(call_site["filename"], "tests/capture.rs");
+        let abs_path = std::path::Path::new(call_site["abs_path"].as_str().unwrap());
+        assert!(abs_path.is_absolute(), "{abs_path:?}");
+        assert!(abs_path.ends_with("tests/capture.rs"), "{abs_path:?}");
+        assert!(call_site["lineno"].as_u64().unwrap() > 1);
+        assert!(
+            call_site["context_line"]
+                .as_str()
+                .unwrap()
+                .contains("client.capture_error(&error"),
+            "{call_site}"
+        );
+        assert_eq!(call_site["pre_context"].as_array().unwrap().len(), 5);
+        assert_eq!(call_site["post_context"].as_array().unwrap().len(), 5);
+    }
     assert!(frames.iter().any(|f| f["in_app"] == false), "{functions:?}");
 }
 
+/// Generic, so that current compilers put its type argument in the symbol name.
+#[inline(never)]
+fn report<E: std::error::Error>(client: &Client, error: &E) {
+    client.capture_error(error, CaptureOptions::new()).unwrap();
+}
+
 #[test]
-fn capture_error_names_a_dyn_error_from_its_debug_form() {
+fn frames_have_normalized_function_names_and_the_raw_name_beside_them() {
+    let key = "0000000000000000000000000000000e";
+    let server = MockServer::start();
+    common::collect_envelopes(&server, "/e", 200);
+    let client = client_for(&server, key);
+
+    report(&client, &DiskFull);
+    assert!(client.flush(FLUSH));
+
+    let event = &common::events(key)[0];
+    let frames = event["exception"]["values"][0]["stacktrace"]["frames"]
+        .as_array()
+        .unwrap();
+    let functions: Vec<&str> = frames
+        .iter()
+        .map(|f| f["function"].as_str().unwrap())
+        .collect();
+    if common::build() == Build::Lines {
+        // with line tables only, the compiler's name is `report<capture::DiskFull>`
+        let caller = frames.iter().find(|f| f["function"] == "report");
+        let caller = caller.unwrap_or_else(|| panic!("no frame is named report: {functions:?}"));
+        assert_eq!(caller["raw_function"], "report<capture::DiskFull>");
+        assert_eq!(caller["filename"], "tests/capture.rs");
+    } else {
+        let caller = frames
+            .iter()
+            .find(|f| f["function"] == "capture::report")
+            .unwrap_or_else(|| panic!("no frame is named capture::report: {functions:?}"));
+        assert_eq!(caller["module"], "capture");
+    }
+    let mut raw_names = 0;
+    for frame in frames {
+        let function = frame["function"].as_str().unwrap();
+        for part in ["::<", "#", "{{"] {
+            assert!(!function.contains(part), "{part} in {function}");
+        }
+        if let Some(raw) = frame.get("raw_function") {
+            assert_ne!(raw, function);
+            raw_names += 1;
+        }
+    }
+    assert!(raw_names > 0, "{functions:?}");
+}
+
+mod generated {
+    #[inline(never)]
+    pub fn report(client: &cronitor::Client) {
+        client
+            .capture_error(&super::DiskFull, cronitor::CaptureOptions::new())
+            .unwrap();
+    }
+}
+
+#[test]
+fn in_app_include_and_exclude_decide_which_frames_are_the_applications() {
+    let key = "0000000000000000000000000000000f";
+    let server = MockServer::start();
+    common::collect_envelopes(&server, "/e", 200);
+    let config = |key: &str| {
+        Config::new()
+            .with_ingest_key(key)
+            .with_ingest_url(server.base_url())
+    };
+    // with line tables only, a function is `report`, not `capture::generated::report`
+    let lines = common::build() == Build::Lines;
+    let short = |function: &str| function.rsplit("::").next().unwrap().to_string();
+    let in_app = |event: &Value, function: &str| -> Vec<bool> {
+        event["exception"]["values"][0]["stacktrace"]["frames"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| {
+                let name = f["function"].as_str().unwrap();
+                name.starts_with(function) || lines && name == short(function)
+            })
+            .map(|f| f["in_app"].as_bool().unwrap())
+            .collect()
+    };
+
+    let client = Client::new(config(key));
+    generated::report(&client);
+    assert!(client.flush(FLUSH));
+    let event = &common::events(key)[0];
+    assert_eq!(in_app(event, "capture::generated::report"), [true]);
+    let harness = in_app(event, "test::");
+    assert!(
+        !harness.is_empty() && !harness.contains(&true),
+        "{harness:?}"
+    );
+
+    let other = "00000000000000000000000000000010";
+    let client = Client::new(
+        config(other)
+            .with_in_app_include(["test"])
+            .with_in_app_exclude(["capture::generated"]),
+    );
+    generated::report(&client);
+    assert!(client.flush(FLUSH));
+    let event = &common::events(other)[0];
+    // a name without a path is in no module that could be excluded
+    assert_eq!(in_app(event, "capture::generated::report"), [lines]);
+    let harness = in_app(event, "test::");
+    assert!(
+        !harness.is_empty() && !harness.contains(&false),
+        "{harness:?}"
+    );
+    let test = "capture::in_app_include_and_exclude_decide_which_frames_are_the_applications";
+    let in_test = if common::build() == Build::Bare {
+        // the test function is folded into the call of its closure
+        in_app(event, &format!("<{test}::{{closure}} as "))
+    } else {
+        in_app(event, test)
+    };
+    assert!(in_test.contains(&true), "{in_test:?}");
+}
+
+/// An error whose `Debug` form is its message, as hand-written ones often are.
+struct UserNotFound(u32);
+
+impl std::fmt::Display for UserNotFound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "user {} not found", self.0)
+    }
+}
+
+impl std::fmt::Debug for UserNotFound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, f)
+    }
+}
+
+impl std::error::Error for UserNotFound {}
+
+#[test]
+fn capture_error_names_a_dyn_error_from_the_type_name_in_its_debug_form() {
     let key = "0000000000000000000000000000000b";
     let server = MockServer::start();
     common::collect_envelopes(&server, "/e", 200);
@@ -441,6 +656,15 @@ fn capture_error_names_a_dyn_error_from_its_debug_form() {
 
     let parse: Box<dyn std::error::Error + Send + Sync> = Box::new("x".parse::<u32>().unwrap_err());
     let text: Box<dyn std::error::Error> = "plain text".into();
+    let forwarded: Box<dyn std::error::Error> = Box::new(UserNotFound(12345));
+    client
+        .capture_error(&*forwarded, CaptureOptions::new())
+        .unwrap();
+    assert!(client.flush(FLUSH));
+    let event = common::events(key).pop().unwrap();
+    let forwarded = &event["exception"]["values"][0];
+    assert_eq!(forwarded["type"], "Error", "not `user`");
+    assert_eq!(forwarded["value"], "user 12345 not found");
     client
         .capture_error(&*parse, CaptureOptions::new())
         .unwrap();
@@ -450,13 +674,13 @@ fn capture_error_names_a_dyn_error_from_its_debug_form() {
     assert!(client.flush(FLUSH));
 
     let events = common::events(key);
-    let parse = &events[0]["exception"]["values"][0];
+    let parse = &events[1]["exception"]["values"][0];
     assert_eq!(parse["type"], "ParseIntError");
     assert_eq!(parse["value"], "invalid digit found in string");
-    let text = &events[1]["exception"]["values"][0];
+    let text = &events[2]["exception"]["values"][0];
     assert_eq!(text["type"], "Error");
     assert_eq!(text["value"], "plain text");
-    assert_eq!(events[1]["level"], "fatal");
+    assert_eq!(events[2]["level"], "fatal");
 }
 
 #[test]

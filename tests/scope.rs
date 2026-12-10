@@ -124,14 +124,15 @@ fn scope_merge_precedence_default_contexts_and_breadcrumbs() {
     assert_eq!(base["contexts"]["custom"], json!({"flag": true}));
 
     let crumbs = base["breadcrumbs"]["values"].as_array().unwrap();
-    assert_eq!(crumbs.len(), 100);
-    assert_eq!(crumbs[0]["message"], "crumb-5");
+    // the server stores the newest 50
+    assert_eq!(crumbs.len(), 50);
+    assert_eq!(crumbs[0]["message"], "crumb-55");
     assert_eq!(crumbs[0]["type"], "default");
     assert_eq!(crumbs[0]["category"], "step");
     assert_eq!(crumbs[0]["level"], "info");
-    assert_eq!(crumbs[0]["data"], json!({"idx": 5}));
+    assert_eq!(crumbs[0]["data"], json!({"idx": 55}));
     assert!(crumbs[0]["timestamp"].as_str().unwrap().ends_with('Z'));
-    assert_eq!(crumbs[99]["message"], "crumb-104");
+    assert_eq!(crumbs[49]["message"], "crumb-104");
 
     let overridden = &events[1];
     assert_eq!(overridden["level"], "error");
@@ -214,22 +215,18 @@ fn bind_scope_isolates_two_interleaved_futures_and_restores_on_panic() {
     scope_b.set_user(Some(User::new().id("bob")));
     scope_b.set_tag("req", "B");
 
-    let mut fut_a = Box::pin(
-        TwoStepTask {
-            step: 0,
-            id: "task-a",
-            client: client.clone(),
-        }
-        .bind_scope(scope_a),
-    );
-    let mut fut_b = Box::pin(
-        TwoStepTask {
-            step: 0,
-            id: "task-b",
-            client: client.clone(),
-        }
-        .bind_scope(scope_b),
-    );
+    let mut fut_a = std::pin::pin!(TwoStepTask {
+        step: 0,
+        id: "task-a",
+        client: client.clone(),
+    }
+    .bind_scope(scope_a));
+    let mut fut_b = std::pin::pin!(TwoStepTask {
+        step: 0,
+        id: "task-b",
+        client: client.clone(),
+    }
+    .bind_scope(scope_b));
 
     let waker = noop_waker();
     let mut cx = Context::from_waker(&waker);
@@ -312,4 +309,51 @@ fn configure_scope_keeps_nested_writes_and_visible_scope_during_captures() {
     assert_eq!(events[1]["tags"]["nested"], "2");
     let crumbs = events[1]["breadcrumbs"]["values"].as_array().unwrap();
     assert_eq!(crumbs.last().unwrap()["message"], "nested-crumb");
+}
+
+/// The README's pattern for code that does not run inside the request's
+/// future (`spawn_blocking`, `web::block`, a plain thread): carry the scope
+/// over with `with_scope`. What that code writes stays in the copy.
+#[test]
+fn a_scope_carried_into_a_thread_keeps_that_threads_writes_out_of_the_process_scope() {
+    let key = "20000000000000000000000000000077";
+    let server = MockServer::start();
+    common::collect_envelopes(&server, "/e", 200);
+    let client = client_for(&server, key);
+
+    let request = with_scope(
+        |scope| scope.set_tag("carried_request", "req-77"),
+        Scope::current,
+    );
+    let worker = client.clone();
+    std::thread::spawn(move || {
+        with_scope(
+            |scope| *scope = request,
+            || {
+                configure_scope(|scope| {
+                    scope.set_user(Some(User::new().id("carried-user-77")));
+                });
+                add_breadcrumb(Breadcrumb::new("carried breadcrumb 77"));
+                worker.capture_message("carried 77", CaptureOptions::new());
+            },
+        )
+    })
+    .join()
+    .unwrap();
+    client.capture_message("after 77", CaptureOptions::new());
+    assert!(client.flush(FLUSH));
+
+    let events = common::events(key);
+    assert_eq!(events.len(), 2);
+    let carried = &events[0];
+    assert_eq!(carried["tags"]["carried_request"], "req-77");
+    assert_eq!(carried["user"]["id"], "carried-user-77");
+    let after = &events[1];
+    assert!(after["tags"].get("carried_request").is_none());
+    assert_ne!(after["user"]["id"], "carried-user-77");
+    let crumbs = after["breadcrumbs"]["values"].as_array();
+    assert!(!crumbs
+        .into_iter()
+        .flatten()
+        .any(|crumb| crumb["message"] == "carried breadcrumb 77"));
 }

@@ -4,6 +4,7 @@
 //! `cronitor.monitor` and `cronitor.series`. Inside [`Client::job`] both are
 //! filled in for captures made on the job's thread.
 
+use std::any::{Any, TypeId};
 use std::backtrace::Backtrace;
 use std::cell::{Cell, RefCell};
 use std::collections::hash_map::{DefaultHasher, RandomState};
@@ -18,9 +19,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Map, Value};
 
-use crate::ingest::{format_timestamp, sdk_info};
+use crate::before_send::EventKind;
+use crate::ingest::{format_timestamp, sdk_info, TRIMMED};
 use crate::scope::{Breadcrumb, Scope, User};
-use crate::stack;
+use crate::scrub::scrubbed;
+use crate::stack::{self, Recorded};
 use crate::util::{display_text, in_sdk_formatting, truncate, with_in_sdk, with_sdk_formatting};
 use crate::{Client, Monitor};
 
@@ -29,6 +32,9 @@ const SERIES_TAG: &str = "cronitor.series";
 
 const MAX_VALUE_LENGTH: usize = 4000;
 pub(crate) const MAX_MESSAGE_LENGTH: usize = 4000;
+/// How much of a text is scrubbed for credentials: more than any field of
+/// an event keeps after it is cut.
+pub(crate) const SCRUB_LIMIT: usize = 16 * MAX_MESSAGE_LENGTH;
 const MAX_TAGS: usize = 50;
 const MAX_TAG_KEY_LENGTH: usize = 64;
 const MAX_TAG_VALUE_LENGTH: usize = 400;
@@ -44,6 +50,10 @@ const MAX_REMEMBERED_CAPTURES: usize = 1000;
 const JOB_FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
 /// Containers nested deeper than this inside one `extra` value are replaced by a note.
 const MAX_EXTRA_DEPTH: usize = 10;
+/// The server keeps the first 50 values of `extra`; one is left for `_trimmed`.
+const MAX_EXTRA_VALUES: usize = 49;
+/// The server keeps this many characters of an `extra` value.
+const MAX_EXTRA_VALUE_LENGTH: usize = 1000;
 
 /// Severity of a captured event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -130,6 +140,11 @@ impl CaptureOptions {
 
     /// Add a value to the event's `extra` data, for example a number, a
     /// string or `serde_json::json!({...})`.
+    ///
+    /// Cronitor keeps 1000 characters of a value, counting the JSON text of
+    /// a value that is not a string, and 50 values. A longer value is cut to
+    /// that and at most 49 values are sent; `extra._trimmed` then says what
+    /// was cut.
     pub fn extra(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
         self.extra.push((key.into(), value.into()));
         self
@@ -191,8 +206,9 @@ fn active_hook() -> &'static Mutex<Option<Weak<()>>> {
 
 thread_local! {
     static JOBS: RefCell<Vec<JobFrame>> = const { RefCell::new(Vec::new()) };
-    /// The stack of the latest panic on this thread, recorded by the panic hook.
-    static PANIC_STACK: RefCell<Option<Backtrace>> = const { RefCell::new(None) };
+    /// The latest panic on this thread that the panic hook saw and did not
+    /// send itself, and its stack.
+    static PANIC_STACK: RefCell<Option<(PanicId, Backtrace)>> = const { RefCell::new(None) };
     /// True while our panic hook is executing `on_panic`; suppresses SDK logging.
     static IN_PANIC_HOOK: Cell<bool> = const { Cell::new(false) };
     /// True while an outer copy of our panic hook is handling the current panic.
@@ -201,6 +217,38 @@ thread_local! {
 
 pub(crate) fn in_panic_hook() -> bool {
     IN_PANIC_HOOK.try_with(Cell::get).unwrap_or(false)
+}
+
+/// What tells one panic from another: the type of its payload and, when the
+/// payload is text, the message.
+///
+/// The panic hook records a stack, and the job wrapper later catches a
+/// payload. They need not be the same panic: `resume_unwind` runs no hook,
+/// so a job that re-raises the panic of a worker thread would otherwise get
+/// the stack of an earlier panic that it had caught itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PanicId {
+    payload: TypeId,
+    message: Option<String>,
+}
+
+impl PanicId {
+    pub(crate) fn of(payload: &(dyn Any + Send)) -> Self {
+        let message = if let Some(text) = payload.downcast_ref::<&str>() {
+            Some((*text).to_string())
+        } else {
+            payload.downcast_ref::<String>().cloned()
+        };
+        Self {
+            payload: payload.type_id(),
+            message,
+        }
+    }
+
+    /// The panic message, when the payload is a `&str` or a `String`.
+    pub(crate) fn message(&self) -> Option<&str> {
+        self.message.as_deref()
+    }
 }
 
 /// Marks a job as running on this thread until it is dropped.
@@ -219,7 +267,7 @@ pub(crate) fn enter_job(
     if capture_panics {
         ensure_panic_hook();
     }
-    take_panic_stack();
+    forget_panic_stack();
     let frame = JobFrame {
         monitor: monitor.to_string(),
         series: series.to_string(),
@@ -239,8 +287,18 @@ pub(crate) fn enter_job(
 
 impl Drop for JobGuard {
     fn drop(&mut self) {
-        if self.entered {
-            let _ = JOBS.try_with(|jobs| jobs.try_borrow_mut().map(|mut jobs| jobs.pop()));
+        if !self.entered {
+            return;
+        }
+        let last = JOBS.try_with(|jobs| {
+            jobs.try_borrow_mut().is_ok_and(|mut jobs| {
+                jobs.pop();
+                jobs.is_empty()
+            })
+        });
+        // an outer job may still want the stack of the panic passing through
+        if last == Ok(true) {
+            forget_panic_stack();
         }
     }
 }
@@ -310,23 +368,42 @@ fn ensure_panic_hook() {
     }));
 }
 
-pub(crate) fn panic_payload_message(payload: &(dyn std::any::Any + Send), in_job: bool) -> String {
-    if let Some(s) = payload.downcast_ref::<&str>() {
-        (*s).to_string()
-    } else if let Some(s) = payload.downcast_ref::<String>() {
-        s.clone()
-    } else if in_job {
-        "job panicked".to_string()
-    } else {
-        "Box<dyn Any>".to_string()
+/// The text of a panic event: the message of the panic, or a placeholder
+/// when its payload is not text. Inside a job the placeholder is the one
+/// that the job wrapper sends in its `fail` ping.
+fn panic_message(panic: &PanicId, in_job: bool) -> String {
+    match panic.message() {
+        Some(message) => message.to_string(),
+        None if in_job => "job panicked".to_string(),
+        None => "Box<dyn Any>".to_string(),
     }
 }
 
-fn on_panic(payload: &(dyn std::any::Any + Send)) {
+/// Whether the panic hook waits, up to [`JOB_FLUSH_TIMEOUT`], for the event
+/// it queued to be sent.
+///
+/// It waits only where the process is about to end, so the event would be
+/// lost: in a build with `panic = "abort"`, and on the main thread, where a
+/// panic that nothing catches ends the process. Any other thread goes on
+/// after a caught panic (the worker of a server or of an async runtime),
+/// and holding it for a slow ingest host would hold its other work. Inside
+/// a job that captures its failure the job wrapper waits, after its `fail`
+/// ping (`job_waits`).
+fn hook_waits(thread_name: Option<&str>, job_waits: bool) -> bool {
+    cfg!(panic = "abort") || (thread_name == Some("main") && !job_waits)
+}
+
+/// What the one panic hook of this crate does for a panic on this thread.
+///
+/// With a client for panics it sends the event, with the stack of the
+/// panic. Without one, inside a job that captures its failure, it records
+/// the stack for [`Client::capture_job_failure`], which then sends the event.
+fn on_panic(payload: &(dyn Any + Send)) {
+    // what the hook logs is the SDK's own: the logging integrations skip it
     with_in_sdk(|| on_panic_inner(payload));
 }
 
-fn on_panic_inner(payload: &(dyn std::any::Any + Send)) {
+fn on_panic_inner(payload: &(dyn Any + Send)) {
     if in_sdk_formatting() {
         return;
     }
@@ -347,41 +424,64 @@ fn on_panic_inner(payload: &(dyn std::any::Any + Send)) {
     if client.is_none() && !job_wants_stack {
         return;
     }
-    let backtrace = Backtrace::force_capture();
-    let mut sent = false;
+    let panic = PanicId::of(payload);
     if let Some(client) = client {
-        let message = panic_payload_message(payload, in_job);
-        let frames = stack::frames(&backtrace, true);
-        let values = [exception_value(
-            "panic",
-            None,
-            &message,
-            Mechanism::PANIC,
-            frames,
-        )];
+        let message = panic_message(&panic, in_job);
+        // Walking the stack is all that happens here; the sending thread
+        // looks up the function names and reads the source lines.
+        let stack = Recorded::of_panic(
+            Backtrace::force_capture(),
+            stack::Rules::new(&client.config),
+        );
+        let values = [exception_value("panic", None, &message, Mechanism::PANIC)];
         let (event_id, mut event) =
             client.base_event(CaptureOptions::new(), Level::Fatal, None, false);
         event.insert("exception".into(), json!({"values": values}));
-        if client.submit(event_id, event).is_some() {
+        if client
+            .submit(event_id, event, Some(stack), EventKind::Panic)
+            .is_some()
+        {
             remember_captured(&message);
-            sent = true;
-            client.transport.flush(JOB_FLUSH_TIMEOUT);
+            // The wait itself asks for the current thread too, to park it.
+            if hook_waits(thread::current().name(), job_wants_stack) {
+                // What became of the event is for the next `Client::flush` to tell.
+                client.transport.wait_until_handled(JOB_FLUSH_TIMEOUT);
+            }
+            return;
         }
     }
-    if !sent && job_wants_stack {
-        let _ = PANIC_STACK.try_with(|slot| {
-            if let Ok(mut slot) = slot.try_borrow_mut() {
-                *slot = Some(backtrace);
-            }
-        });
+    if job_wants_stack {
+        let recorded = (panic, Backtrace::force_capture());
+        let _ = PANIC_STACK
+            .try_with(|slot| slot.try_borrow_mut().map(|mut slot| *slot = Some(recorded)));
     }
 }
 
-fn take_panic_stack() -> Option<Backtrace> {
-    PANIC_STACK
+/// Wait up to `timeout` for the client of the panic hook to send what it
+/// has queued.
+fn wait_for_panic_event(timeout: Duration) {
+    let client = panic_client()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .client()
+        .cloned();
+    if let Some(client) = client {
+        client.transport.wait_until_handled(timeout);
+    }
+}
+
+/// The stack that the panic hook recorded on this thread, when it is the
+/// stack of `panic`. The record is dropped either way.
+fn take_panic_stack(panic: &PanicId) -> Option<Backtrace> {
+    let (recorded, stack) = PANIC_STACK
         .try_with(|slot| slot.try_borrow_mut().ok().and_then(|mut slot| slot.take()))
         .ok()
-        .flatten()
+        .flatten()?;
+    (recorded == *panic).then_some(stack)
+}
+
+fn forget_panic_stack() {
+    let _ = PANIC_STACK.try_with(|slot| slot.try_borrow_mut().map(|mut slot| slot.take()));
 }
 
 fn text_hash(text: &str) -> u64 {
@@ -478,10 +578,16 @@ impl Mechanism {
 
 /// What made a job fail.
 pub(crate) enum Failure {
-    /// The job returned an error of the type with this `std::any::type_name`.
-    Error(&'static str),
-    /// The job panicked.
-    Panic,
+    /// The job returned an error.
+    Error {
+        /// The `std::any::type_name` of the error.
+        type_name: &'static str,
+        /// The text of the error with its causes, when it prints them in
+        /// its alternate form (`{:#}`).
+        causes: Option<String>,
+    },
+    /// The job panicked with this payload.
+    Panic(PanicId),
 }
 
 impl Client {
@@ -516,12 +622,27 @@ impl Client {
     /// example when no ingest key is configured.
     ///
     /// Rust errors carry no stack trace, so the frames are those of the code
-    /// that called this method. A `dyn Error` is named after the first word
-    /// of its `Debug` form. Pass a boxed or `anyhow` error as
-    /// `client.capture_error(&*error, ...)` or `error.as_ref()`.
+    /// that called this method. A `dyn Error` has no type name at run time:
+    /// it is named after the type or enum variant that its `Debug` form
+    /// starts with (`ParseIntError { kind: InvalidDigit }`), and `Error`
+    /// when that form starts with anything else, such as the words of a
+    /// message. Pass a boxed or `anyhow` error as `&*error`:
+    ///
+    /// ```
+    /// use cronitor::{CaptureOptions, Client, Config};
+    ///
+    /// let client = Client::new(Config::new());
+    /// let error: Box<dyn std::error::Error + Send + Sync> = "disk full".into();
+    /// client.capture_error(&*error, CaptureOptions::new());
+    /// ```
+    ///
+    /// (`error.as_ref()` does not compile for an `anyhow::Error`, which has
+    /// more than one `AsRef`.)
     ///
     /// The event is sent from a background thread; this call never blocks on
-    /// the network and never panics.
+    /// the network and never panics. The stack is only recorded here: the
+    /// background thread looks up its function names and source lines,
+    /// which takes 100 ms and more the first time in a process.
     pub fn capture_error<E>(&self, error: &E, options: CaptureOptions) -> Option<String>
     where
         E: StdError + ?Sized,
@@ -541,16 +662,10 @@ impl Client {
         if !self.transport.ready() {
             return None;
         }
-        let frames = stack::frames(&Backtrace::force_capture(), false);
+        let stack = Recorded::here(stack::Rules::new(&self.config));
         let (module, name) = type_of(error);
         let text = display_text(error);
-        let mut values = vec![exception_value(
-            &name,
-            module,
-            &text,
-            Mechanism::MANUAL,
-            frames,
-        )];
+        let mut values = vec![exception_value(&name, module, &text, Mechanism::MANUAL)];
         let mut cause = error.source();
         while let Some(error) = cause.filter(|_| values.len() < MAX_CHAINED_ERRORS) {
             values.push(exception_value(
@@ -558,14 +673,13 @@ impl Client {
                 None,
                 &display_text(error),
                 Mechanism::MANUAL,
-                Vec::new(),
             ));
             cause = error.source();
         }
         values.reverse();
         let (event_id, mut event) = self.base_event(options, Level::Error, bound, true);
         event.insert("exception".into(), json!({"values": values}));
-        let event_id = self.submit(event_id, event)?;
+        let event_id = self.submit(event_id, event, Some(stack), EventKind::Error)?;
         remember_captured(&text);
         Some(event_id)
     }
@@ -575,7 +689,8 @@ impl Client {
     ///
     /// Sends nothing when no ingest key is set, or when an error with the
     /// same text was sent during this run of the job. `text` is the `Display`
-    /// text of the error or the panic message.
+    /// text of the error or the panic message. The value of the event is
+    /// that text, or the error's text with its causes when it has one.
     pub(crate) fn capture_job_failure(
         &self,
         failure: Failure,
@@ -584,38 +699,51 @@ impl Client {
         series: &str,
         env: Option<&str>,
     ) {
+        // The panic hook has sent the event of a panic already, on whichever
+        // client it sends with, and left the waiting to this method.
+        let sent_by_hook = matches!(failure, Failure::Panic(_)) && captured_in_job(text);
         let event_id = guarded(|| {
             if !self.transport.configured() || captured_in_job(text) || !self.transport.ready() {
                 return None;
             }
-            let (module, name, frames, default_level) = match failure {
-                Failure::Error(type_name) => {
+            let rules = stack::Rules::new(&self.config);
+            // A panic was not handled by the job: it ends the thread unless
+            // something above the job catches it.
+            let level = match failure {
+                Failure::Error { .. } => Level::Error,
+                Failure::Panic(_) => Level::Fatal,
+            };
+            let mut value = text;
+            let (module, name, stack) = match &failure {
+                Failure::Error { type_name, causes } => {
                     let (module, name) = match unboxed(type_name) {
                         dynamic if dynamic.starts_with("dyn ") => (None, "Error"),
                         concrete => split_type_name(concrete),
                     };
-                    let stack = Backtrace::force_capture();
-                    (module, name, stack::frames(&stack, false), Level::Error)
+                    value = causes.as_deref().unwrap_or(text);
+                    (module, name, Recorded::here(rules))
                 }
-                Failure::Panic => {
-                    let frames = match take_panic_stack() {
-                        Some(stack) => stack::frames(&stack, true),
-                        None => stack::frames(&Backtrace::force_capture(), false),
+                Failure::Panic(panic) => {
+                    let stack = match take_panic_stack(panic) {
+                        Some(stack) => Recorded::of_panic(stack, rules),
+                        None => Recorded::here(rules),
                     };
-                    (None, "panic", frames, Level::Fatal)
+                    (None, "panic", stack)
                 }
             };
-            let values = [exception_value(name, module, text, Mechanism::JOB, frames)];
+            let values = [exception_value(name, module, value, Mechanism::JOB)];
             let options = CaptureOptions::new().series(series);
             let (event_id, mut event) =
-                self.base_event(options, default_level, Some((monitor, env)), false);
+                self.base_event(options, level, Some((monitor, env)), false);
             event.insert("exception".into(), json!({"values": values}));
-            let event_id = self.submit(event_id, event)?;
+            let event_id = self.submit(event_id, event, Some(stack), EventKind::JobFailure)?;
             remember_captured(text);
             Some(event_id)
         });
         if event_id.is_some() {
-            self.transport.flush(JOB_FLUSH_TIMEOUT);
+            self.transport.wait_until_handled(JOB_FLUSH_TIMEOUT);
+        } else if sent_by_hook {
+            wait_for_panic_event(JOB_FLUSH_TIMEOUT);
         }
     }
 
@@ -633,7 +761,14 @@ impl Client {
     }
 
     /// Wait up to `timeout` for queued events to be sent. Returns `true`
-    /// when the queue was emptied in time.
+    /// when that was done in time and Cronitor accepted every event queued
+    /// since the last call of `flush` on this client or a clone of it.
+    ///
+    /// It returns `false` when the timeout passed first, and when an event
+    /// was lost: dropped because the queue was full or Cronitor was rate
+    /// limiting, rejected, or not delivered. Lost events are not sent again;
+    /// the reason is logged. With no ingest key nothing is queued and the
+    /// result is `true`.
     ///
     /// Events are sent by a background thread that ends with the process, so
     /// call this before the process exits, for example at the end of `main`
@@ -654,18 +789,29 @@ impl Client {
         let (event_id, mut event) = self.base_event(options, Level::Info, bound, true);
         event.insert(
             "message".into(),
-            json!({"formatted": truncate(message, MAX_MESSAGE_LENGTH)}),
+            json!({"formatted": scrubbed(message, SCRUB_LIMIT, MAX_MESSAGE_LENGTH)}),
         );
-        self.submit(event_id, event)
+        self.submit(event_id, event, None, EventKind::Message)
     }
 
-    fn submit(&self, event_id: String, event: Map<String, Value>) -> Option<String> {
+    /// Queue an event. `stack` is the stack of its newest exception, for
+    /// the sending thread to turn into frames.
+    fn submit(
+        &self,
+        event_id: String,
+        event: Map<String, Value>,
+        stack: Option<Recorded>,
+        kind: EventKind,
+    ) -> Option<String> {
         self.transport
-            .submit_event(&event_id, Value::Object(event))
+            .submit_event(&event_id, Value::Object(event), stack, kind)
             .then_some(event_id)
     }
 
     #[cfg(any(feature = "tracing", feature = "log", feature = "actix"))]
+    /// Captures an event made by an integration (a log record, a `tracing`
+    /// event or an actix error). With `tracing_stack` the stack of the caller goes to the newest
+    /// exception, without the frames of `tracing` and of this crate.
     pub(crate) fn capture_integration_event(
         &self,
         level: Level,
@@ -673,6 +819,7 @@ impl Client {
         message: Option<&str>,
         extra: Map<String, Value>,
         exceptions: Option<Vec<Value>>,
+        tracing_stack: bool,
     ) -> Option<String> {
         guarded(|| {
             if !self.transport.ready() {
@@ -693,13 +840,25 @@ impl Client {
             if let Some(message) = message {
                 event.insert(
                     "message".into(),
-                    json!({"formatted": truncate(message, MAX_MESSAGE_LENGTH)}),
+                    json!({"formatted": scrubbed(message, SCRUB_LIMIT, MAX_MESSAGE_LENGTH)}),
                 );
             }
+            let mut kind = EventKind::Message;
+            let mut has_exceptions = false;
             if let Some(values) = exceptions.filter(|v| !v.is_empty()) {
                 event.insert("exception".into(), json!({"values": values}));
+                kind = EventKind::Error;
+                has_exceptions = true;
             }
-            self.submit(event_id, event)
+            #[cfg(feature = "tracing")]
+            let stack = (tracing_stack && has_exceptions)
+                .then(|| Recorded::of_tracing(stack::Rules::new(&self.config)));
+            #[cfg(not(feature = "tracing"))]
+            let stack = {
+                let _ = (tracing_stack, has_exceptions);
+                None
+            };
+            self.submit(event_id, event, stack, kind)
         })
     }
 
@@ -746,13 +905,17 @@ impl Client {
             }
         }
 
-        let mut extra = Map::new();
-        for (key, value) in scope.extra() {
-            extra.insert(key.clone(), json_safe(value.clone(), 1));
-        }
-        for (key, value) in options.extra {
-            extra.insert(key, json_safe(value, 1));
-        }
+        // The values of this capture come first: they win over the scope's
+        // for a key, and for a place among the values that are sent.
+        let mut pairs = options.extra;
+        let scope_extra: Vec<(String, Value)> = scope
+            .extra()
+            .iter()
+            .filter(|(key, _)| !pairs.iter().any(|(own, _)| own == *key))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        pairs.extend(scope_extra);
+        let extra = bounded_extra(pairs);
 
         let mut contexts = default_contexts();
         for (name, value) in scope.contexts() {
@@ -851,6 +1014,11 @@ impl Client {
     /// `RUST_LIB_BACKTRACE=1`), those frames are used instead of the capture
     /// call site. Returns the event id, or `None` when the event was not
     /// queued.
+    ///
+    /// The error owns that backtrace, so its function names are looked up
+    /// by this call, on the caller's thread: 100 ms and more the first time
+    /// in a process. An error without a backtrace costs what
+    /// [`Client::capture_error`] costs.
     pub fn capture_anyhow(&self, error: &anyhow::Error, options: CaptureOptions) -> Option<String> {
         guarded(|| self.send_anyhow(error, options, None))
     }
@@ -864,30 +1032,23 @@ impl Client {
         if !self.transport.ready() {
             return None;
         }
-        let backtrace = error.backtrace();
-        let frames = if backtrace.status() == std::backtrace::BacktraceStatus::Captured {
-            stack::anyhow_frames(backtrace)
-        } else {
-            stack::frames(&Backtrace::force_capture(), false)
+        let rules = stack::Rules::new(&self.config);
+        let stack = match Recorded::of_anyhow(error.backtrace(), rules.clone()) {
+            Some(stack) => stack,
+            None => Recorded::here(rules),
         };
         let text = display_text(error);
-        let mut frames = Some(frames);
         let mut values = Vec::new();
         for cause in error.chain().take(MAX_CHAINED_ERRORS) {
             let value = display_text(cause);
             let name = anyhow_type_name(cause, &value);
-            values.push(exception_value(
-                &name,
-                None,
-                &value,
-                Mechanism::MANUAL,
-                frames.take().unwrap_or_default(),
-            ));
+            values.push(exception_value(&name, None, &value, Mechanism::MANUAL));
         }
+        // the stack goes to the last value: the error itself, not a cause
         values.reverse();
         let (event_id, mut event) = self.base_event(options, Level::Error, bound, true);
         event.insert("exception".into(), json!({"values": values}));
-        let event_id = self.submit(event_id, event)?;
+        let event_id = self.submit(event_id, event, Some(stack), EventKind::Error)?;
         remember_captured(&text);
         Some(event_id)
     }
@@ -941,17 +1102,19 @@ fn guarded(capture: impl FnOnce() -> Option<String>) -> Option<String> {
     })
 }
 
-/// One entry of `exception.values`. `frames` are oldest call first.
+/// One entry of `exception.values`, without its stack.
 pub(crate) fn exception_value(
     name: &str,
     module: Option<&str>,
     value: &str,
     mechanism: Mechanism,
-    frames: Vec<Value>,
 ) -> Value {
     let mut out = Map::new();
     out.insert("type".into(), json!(truncate(name, MAX_TYPE_LENGTH)));
-    out.insert("value".into(), json!(truncate(value, MAX_VALUE_LENGTH)));
+    out.insert(
+        "value".into(),
+        json!(scrubbed(value, SCRUB_LIMIT, MAX_VALUE_LENGTH)),
+    );
     if let Some(module) = module {
         out.insert("module".into(), json!(truncate(module, MAX_FIELD_LENGTH)));
     }
@@ -962,9 +1125,6 @@ pub(crate) fn exception_value(
             "handled": mechanism.handled,
         }),
     );
-    if !frames.is_empty() {
-        out.insert("stacktrace".into(), json!({"frames": frames}));
-    }
     Value::Object(out)
 }
 
@@ -1042,18 +1202,31 @@ fn debug_prefix<E: Debug + ?Sized>(error: &E, max_bytes: usize) -> (String, bool
     (out.buf, out.truncated)
 }
 
+/// The name that `text`, the start of a `Debug` form, begins with when it
+/// is one a derived `Debug` writes for a type or an enum variant: an
+/// identifier with an uppercase first letter, followed by ` {`, by `(` or
+/// by nothing.
+///
+/// Anything else is `Error`. A `Debug` that forwards to `Display` starts
+/// with a word of the message (`user 12345 not found`), and a type named
+/// after it would make a group for every message.
 fn leading_type_word(text: &str) -> String {
     let end = text
         .find(|c: char| !(c.is_alphanumeric() || c == '_'))
         .unwrap_or(text.len());
-    match &text[..end] {
-        "" => "Error".to_string(),
-        name => name.to_string(),
+    let (name, rest) = text.split_at(end);
+    // a longer word may go on after the text that was kept
+    let whole = name.len() <= MAX_TYPE_LENGTH;
+    let ends = rest.is_empty() || rest.starts_with(" {") || rest.starts_with('(');
+    if whole && ends && name.starts_with(char::is_uppercase) {
+        name.to_string()
+    } else {
+        "Error".to_string()
     }
 }
 
-/// The first word of an error's `Debug` form, which for a derived `Debug` is
-/// the name of the type or of the enum variant. `Error` when there is none.
+/// The name of the type or of the enum variant that an error's `Debug` form
+/// starts with, or `Error`: see [`leading_type_word`].
 pub(crate) fn debug_type_name<E: Debug + ?Sized>(error: &E) -> String {
     let (prefix, _) = debug_prefix(error, 2 * MAX_TYPE_LENGTH);
     leading_type_word(&prefix)
@@ -1069,6 +1242,55 @@ fn anyhow_type_name<E: Debug + ?Sized>(error: &E, display: &str) -> String {
         return "Error".to_string();
     }
     leading_type_word(&debug)
+}
+
+/// The `extra` of an event, cut to what the server keeps of it: 50 values
+/// of at most 1000 characters, where a value that is not text counts as its
+/// JSON text. One of the 50 is `_trimmed`, which says what was cut.
+fn bounded_extra(pairs: Vec<(String, Value)>) -> Map<String, Value> {
+    let mut extra = Map::new();
+    let (mut cut, mut left_out) = (0, 0);
+    for (key, value) in pairs {
+        if extra.len() >= MAX_EXTRA_VALUES && !extra.contains_key(&key) {
+            left_out += 1;
+            continue;
+        }
+        let (value, was_cut) = bounded_extra_value(json_safe(value, 1));
+        cut += usize::from(was_cut);
+        extra.insert(key, value);
+    }
+    let plural = |count: usize| if count == 1 { "" } else { "s" };
+    let mut notes = Vec::new();
+    if cut > 0 {
+        notes.push(format!(
+            "{cut} extra value{} cut to {MAX_EXTRA_VALUE_LENGTH} characters",
+            plural(cut)
+        ));
+    }
+    if left_out > 0 {
+        notes.push(format!(
+            "{left_out} extra value{} left out: at most {MAX_EXTRA_VALUES} are sent",
+            plural(left_out)
+        ));
+    }
+    if !notes.is_empty() {
+        extra.insert(TRIMMED.into(), Value::String(notes.join("; ")));
+    }
+    extra
+}
+
+/// `value` when the server keeps all of it, else the part it keeps. True
+/// when it was cut.
+fn bounded_extra_value(value: Value) -> (Value, bool) {
+    let text = match &value {
+        Value::String(text) => text.clone(),
+        Value::Array(_) | Value::Object(_) => value.to_string(),
+        _ => return (value, false),
+    };
+    match text.char_indices().nth(MAX_EXTRA_VALUE_LENGTH) {
+        Some((end, _)) => (Value::String(text[..end].to_string()), true),
+        None => (value, false),
+    }
 }
 
 pub(crate) fn json_safe(value: Value, depth: usize) -> Value {
@@ -1199,6 +1421,125 @@ fn new_event_id() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An error whose `Debug` form is this text, as `Display` forwarding gives.
+    struct Printed(&'static str);
+
+    impl Debug for Printed {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str(self.0)
+        }
+    }
+
+    #[test]
+    fn extra_is_cut_to_what_the_server_keeps_and_says_so() {
+        let untouched = bounded_extra(vec![
+            ("batch".to_string(), json!(42)),
+            ("mount".to_string(), json!({"path": "/var"})),
+            ("note".to_string(), json!("x".repeat(1000))),
+        ]);
+        assert_eq!(
+            Value::Object(untouched),
+            json!({"batch": 42, "mount": {"path": "/var"}, "note": "x".repeat(1000)})
+        );
+
+        let list: Vec<u32> = (0..500).collect();
+        let cut = bounded_extra(vec![
+            ("text".to_string(), json!("\u{e9}".repeat(1001))),
+            ("list".to_string(), json!(list)),
+            ("small".to_string(), json!(true)),
+        ]);
+        assert_eq!(cut["text"], "\u{e9}".repeat(1000));
+        // a value that is not text is kept as the start of its JSON text,
+        // which is what the server would keep of it
+        let text = cut["list"].as_str().expect("JSON text");
+        assert_eq!(text.chars().count(), 1000);
+        assert!(text.starts_with("[0,1,2,3,"), "{text}");
+        assert_eq!(cut["small"], true);
+        assert_eq!(cut["_trimmed"], "2 extra values cut to 1000 characters");
+
+        let many = (0..60).map(|i| (format!("key{i:02}"), json!(i))).collect();
+        let kept = bounded_extra(many);
+        assert_eq!(kept.len(), 50, "49 values and the note");
+        assert_eq!(kept["key48"], 48);
+        assert!(!kept.contains_key("key49"));
+        assert_eq!(
+            kept["_trimmed"],
+            "11 extra values left out: at most 49 are sent"
+        );
+    }
+
+    #[test]
+    fn a_dyn_error_is_named_from_its_debug_form_only_when_that_starts_with_a_type_name() {
+        for (debug, name) in [
+            ("ParseIntError { kind: InvalidDigit }", "ParseIntError"),
+            (
+                "Os { code: 2, kind: NotFound, message: \"No such file\" }",
+                "Os",
+            ),
+            ("NotFound(\"orders.csv\")", "NotFound"),
+            ("DiskFull", "DiskFull"),
+            ("Disk_Full2", "Disk_Full2"),
+            // the text of a message, not the name of a type
+            ("user 12345 not found", "Error"),
+            ("98765 is not a valid id", "Error"),
+            ("Connection refused (os error 111)", "Error"),
+            ("Timeout: no answer in 5s", "Error"),
+            ("Failed to open orders.csv", "Error"),
+            ("Import {failed}", "Import"),
+            ("Import{failed}", "Error"),
+            ("\"plain text\"", "Error"),
+            ("_private", "Error"),
+            ("", "Error"),
+        ] {
+            assert_eq!(debug_type_name(&Printed(debug)), name, "{debug}");
+        }
+        let long = "A".repeat(5000);
+        let long: &'static str = Box::leak(long.into_boxed_str());
+        assert_eq!(debug_type_name(&Printed(long)), "Error");
+    }
+
+    #[test]
+    fn a_recorded_panic_stack_is_for_one_panic_and_ends_with_the_job() {
+        let panic_of = |message: &str| PanicId::of(&message.to_string());
+        let job = enter_job("panic-stack", "1", None, true);
+        let who = String::from("job");
+        let caught = panic::catch_unwind(|| panic!("caught by the {who}"));
+        assert!(caught.is_err());
+        assert!(take_panic_stack(&panic_of("another panic")).is_none());
+
+        let caught = panic::catch_unwind(|| panic!("caught by the {who}"));
+        let caught = PanicId::of(&*caught.unwrap_err());
+        assert_eq!(caught, panic_of("caught by the job"));
+        assert_eq!(caught.message(), Some("caught by the job"));
+        assert!(take_panic_stack(&caught).is_some());
+        assert!(take_panic_stack(&caught).is_none(), "it is taken once");
+
+        // a payload that is not text has no message; its type tells it apart
+        assert_eq!(PanicId::of(&7_u8).message(), None);
+        assert_ne!(PanicId::of(&7_u8), PanicId::of(&7_u16));
+        assert_ne!(PanicId::of(&"text"), panic_of("text"));
+
+        let caught = panic::catch_unwind(|| panic!("left behind"));
+        assert!(caught.is_err());
+        let recorded = || PANIC_STACK.with(|slot| slot.borrow().is_some());
+        assert!(recorded());
+        drop(job);
+        assert!(!recorded(), "the last job on the thread drops it");
+    }
+
+    // with `panic = "abort"` the hook always waits
+    #[cfg(not(panic = "abort"))]
+    #[test]
+    fn the_panic_hook_waits_only_where_the_process_is_about_to_end() {
+        assert!(hook_waits(Some("main"), false));
+        // a job that captures its failure waits itself, after the fail ping
+        assert!(!hook_waits(Some("main"), true));
+        for worker in [Some("tokio-runtime-worker"), Some("actix-rt"), None] {
+            assert!(!hook_waits(worker, false), "{worker:?}");
+            assert!(!hook_waits(worker, true), "{worker:?}");
+        }
+    }
 
     #[test]
     fn type_names_are_split_into_module_and_name() {

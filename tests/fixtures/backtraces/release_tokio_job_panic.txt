@@ -1,0 +1,18 @@
+   0: cronitor::capture::install_panic_hook::{closure#0}::{closure#0}
+   1: std::panicking::panic_with_hook
+   2: std::panicking::panic_handler::{closure#0}
+   3: std::sys::backtrace::__rust_end_short_backtrace::<std::panicking::panic_handler::{closure#0}, !>
+   4: __rustc::rust_begin_unwind
+   5: core::panicking::panic_fmt
+   6: core::panicking::panic_bounds_check
+   7: <cronitor::client::Client>::job::<u32, alloc::string::String, probeapp::main::{closure#2}::{closure#0}::{closure#0}, &str>
+   8: <tokio::runtime::task::core::Core<tokio::runtime::blocking::task::BlockingTask<probeapp::main::{closure#2}::{closure#0}>, tokio::runtime::blocking::schedule::BlockingSchedule>>::poll
+   9: <tokio::runtime::task::harness::Harness<tokio::runtime::blocking::task::BlockingTask<probeapp::main::{closure#2}::{closure#0}>, tokio::runtime::blocking::schedule::BlockingSchedule>>::poll
+  10: <tokio::runtime::blocking::pool::Inner>::run
+  11: std::sys::backtrace::__rust_begin_short_backtrace::<<tokio::runtime::blocking::pool::Spawner>::spawn_thread::{closure#0}, ()>
+  12: <std::thread::lifecycle::spawn_unchecked<<tokio::runtime::blocking::pool::Spawner>::spawn_thread::{closure#0}, ()>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}
+  13: <std::sys::thread::unix::Thread>::new::thread_start
+  14: start_thread
+             at ./nptl/pthread_create.c:447:8
+  15: clone3
+             at ./misc/../sysdeps/unix/sysv/linux/x86_64/clone3.S:78:0

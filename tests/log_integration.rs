@@ -123,7 +123,8 @@ fn log_logger_captures_errors_adds_breadcrumbs_forwards_and_skips_cronitor() {
             .with_ingest_url(format!("https://127.0.0.1:{bad_port}")),
     );
     bad_tls_client.capture_message("trigger tls warning", CaptureOptions::new());
-    assert!(bad_tls_client.flush(FLUSH));
+    // The event is not delivered, so `flush` reports it lost.
+    assert!(!bad_tls_client.flush(FLUSH));
 
     let probe_key = "31000000000000000000000000000003";
     let probe = Client::new(

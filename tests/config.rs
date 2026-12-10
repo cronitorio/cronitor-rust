@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use cronitor::{Config, Error};
+use cronitor::{Client, Config, Error};
 
 #[test]
 fn config_new_has_spec_defaults() {
@@ -17,6 +17,19 @@ fn config_new_has_spec_defaults() {
     assert!(config.capture_exceptions());
     assert!(!config.send_default_pii());
     assert!(config.panic_hook());
+    assert!(config.in_app_include().is_empty());
+    assert!(config.in_app_exclude().is_empty());
+}
+
+#[test]
+fn config_builders_set_the_in_app_prefixes() {
+    let config = Config::new()
+        .with_in_app_include(["mylib", "other::jobs"])
+        .with_in_app_exclude(vec![String::from("sqlx")]);
+    assert_eq!(config.in_app_include(), ["mylib", "other::jobs"]);
+    assert_eq!(config.in_app_exclude(), ["sqlx"]);
+    let config = config.with_in_app_include(Vec::<String>::new());
+    assert!(config.in_app_include().is_empty());
 }
 
 #[test]
@@ -161,4 +174,41 @@ fn error_variants_display_their_context() {
         .unwrap_err()
         .into();
     assert!(matches!(yaml, Error::Yaml(_)));
+}
+
+#[test]
+fn debug_output_does_not_print_the_keys() {
+    let api_key = "secret-api-key-0123456789";
+    let ingest_key = "0123456789abcdef0123456789abcdef";
+    let config = Config::new()
+        .with_api_key(api_key)
+        .with_ingest_key(ingest_key)
+        .with_environment("staging");
+    let client = Client::new(config.clone());
+    let monitor = client.monitor("nightly-import");
+    let other = "another-secret-api-key";
+
+    let printed = [
+        format!("{config:?}"),
+        format!("{config:#?}"),
+        format!("{client:?}"),
+        format!("{monitor:?}"),
+        format!("{:?}", monitor.clone().with_api_key(other)),
+        format!("{:?}", client.error_app("app").with_api_key(other)),
+        format!("{:?}", client.error_group("group").with_api_key(other)),
+    ];
+    for text in &printed {
+        for secret in [api_key, ingest_key, other] {
+            assert!(!text.contains(secret), "{text}");
+        }
+    }
+    // a key that is set can be told from one that is not, and the rest is as before
+    let text = &printed[0];
+    assert!(text.contains(r#"api_key: Some("[redacted]")"#), "{text}");
+    assert!(text.contains(r#"ingest_key: Some("[redacted]")"#), "{text}");
+    assert!(text.contains(r#"environment: Some("staging")"#), "{text}");
+    let unset = format!("{:?}", Config::new());
+    assert!(unset.contains("api_key: None, "), "{unset}");
+    assert_eq!(config.api_key(), Some(api_key));
+    assert_eq!(config.ingest_key(), Some(ingest_key));
 }

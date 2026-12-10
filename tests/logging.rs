@@ -129,7 +129,7 @@ mod transport {
         client
             .capture_message("two", CaptureOptions::new())
             .unwrap();
-        assert!(client.flush(FLUSH));
+        assert!(!client.flush(FLUSH));
         assert_eq!(
             lines_with("rejected the ingest key"),
             1,
@@ -155,7 +155,7 @@ mod transport {
                     .capture_message("event", CaptureOptions::new())
                     .unwrap();
             }
-            assert!(client.flush(FLUSH));
+            assert_eq!(client.flush(FLUSH), status == 200);
             mock.assert_hits(events);
             mock.delete();
         };
@@ -186,7 +186,7 @@ mod transport {
                 .capture_message("event", CaptureOptions::new())
                 .unwrap();
         }
-        assert!(client.flush(FLUSH));
+        assert!(!client.flush(FLUSH));
         assert_eq!(
             lines_with("could not send an envelope"),
             1,

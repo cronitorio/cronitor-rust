@@ -3,7 +3,8 @@
 //! Cronitor provides end-to-end monitoring for background jobs, websites, APIs and
 //! anything else that can send or receive an HTTP request. This crate wraps the
 //! [telemetry API](https://cronitor.io/docs/telemetry-api) and the
-//! [Monitor API](https://cronitor.io/docs/monitor-api).
+//! [Monitor API](https://cronitor.io/docs/monitor-api), and sends errors and
+//! messages to Cronitor's error tracking.
 //!
 //! The API is blocking. From an async runtime, call it through
 //! `tokio::task::spawn_blocking` (or your runtime's equivalent).
@@ -16,11 +17,32 @@
 //! monitor.ping(PingOptions::new().state(State::Run))?;
 //! # Ok::<(), cronitor::Error>(())
 //! ```
+//!
+//! # Error tracking
+//!
+//! With the ingest key of an Error App ([`Config::with_ingest_key`] or
+//! `CRONITOR_INGEST_KEY`), [`Client::capture_error`] and
+//! [`Client::capture_message`] send events, and a job run with
+//! [`Client::job`] that returns an `Err` or panics sends one bound to its
+//! monitor and run. Events are sent from a background thread:
+//! call [`Client::flush`] before the process exits.
+//!
+//! ```no_run
+//! use std::time::Duration;
+//! use cronitor::{CaptureOptions, Client};
+//!
+//! let client = Client::from_env(); // reads CRONITOR_INGEST_KEY etc.
+//! if let Err(error) = std::fs::read_to_string("orders.csv") {
+//!     client.capture_error(&error, CaptureOptions::new().monitor("import-orders"));
+//! }
+//! client.flush(Duration::from_secs(2));
+//! ```
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
 mod api;
+mod before_send;
 mod capture;
 mod client;
 mod config;
@@ -31,9 +53,12 @@ mod http;
 mod ingest;
 mod job;
 mod monitor;
+#[cfg(any(feature = "tracing", feature = "log"))]
+mod pii;
 #[cfg(any(feature = "tower", feature = "actix"))]
 mod request;
 mod scope;
+mod scrub;
 mod stack;
 mod tls;
 mod util;
@@ -49,6 +74,7 @@ pub mod tower;
 pub mod tracing;
 
 pub use api::{ListOptions, PutOptions};
+pub use before_send::{EventHint, EventKind};
 pub use capture::{CaptureOptions, Level};
 pub use client::{Client, DEFAULT_MONITOR_API_URL, DEFAULT_PING_BASE_URL};
 pub use config::{Config, DEFAULT_INGEST_TIMEOUT, DEFAULT_INGEST_URL, DEFAULT_TIMEOUT};

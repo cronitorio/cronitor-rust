@@ -7,12 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [3.1.0] - 2026-12-09
 
+**Group hashes change.** The fixes under "Grouping" change what Cronitor hashes for an
+error, so an error that 3.0.0 sent to one group goes to a new group after the upgrade. The
+old group stops receiving events and can be resolved.
+
+**A panic hook is installed by default.** From 3.1.0, `Client::new` (and
+`Client::from_env` / `Client::default`) installs a process-wide panic hook that reports
+every panic to Cronitor, before the panic hook that was there. To keep 3.0.0's behavior,
+create the client with `Config::with_panic_hook(false)`.
+
 ### Added
 
+- `Config::with_before_send`: a hook that gets every error and message event (with an
+  `EventHint` that names its `EventKind`) before it is sent and returns it, changed, or
+  `None` to drop it. A hook that panics drops the event with a warning.
 - Scopes for attaching contextual data to captured events: `Scope`, `User`, `Breadcrumb`,
   `configure_scope`, `with_scope`, `add_breadcrumb`, and `ScopeFutureExt::bind_scope`
   (`ScopeBound`) for isolating async tasks across polls without requiring a specific async
-  runtime.
+  runtime. A scope keeps the newest 50 breadcrumbs, as many as Cronitor stores.
 - Default `contexts.os`, `contexts.device`, and `contexts.runtime` on every captured event
   (overridable by scope contexts of the same name).
 - Global panic capture, installed by default by `Client::new` (and `Client::from_env` /
@@ -20,6 +32,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Config::panic_hook()` getter). Chained before any previously installed panic hook,
   deduplicated with `Client::job` panic capture, and explicitly selectable or re-armable
   via `Client::install_panic_hook`.
+  The hook queues the event and returns. It waits for the event (up to 2 seconds) only
+  where the process is about to end: on the main thread and with `panic = "abort"`. A
+  panic inside `Client::job` is waited for by the job, after its `fail` ping.
 - Optional `anyhow` Cargo feature adding `Client::capture_anyhow` and
   `Monitor::capture_anyhow`, preserving `error.chain()` and using the error's own captured
   backtrace when available (e.g. with `RUST_LIB_BACKTRACE=1`).
@@ -39,14 +54,126 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Optional `actix` Cargo feature (`cronitor::actix::Cronitor`) providing an `actix-web`
   middleware that binds per-request scopes with scrubbed request metadata and route
   transactions and captures 5xx `actix_web::Error` responses.
+- `Config::with_in_app_include` and `Config::with_in_app_exclude` take module path
+  prefixes (`"mylib"`, `"myapp::generated"`) whose frames are, or are not, the
+  application's, whatever the default rule says. Include wins over exclude. In a build
+  with `debug = "line-tables-only"`, where function names have no module path, an include
+  entry for a whole crate matches by the crate's directory in the cargo registry.
+
+### Grouping
+
+- Every stack frame with a Rust path has a `module` (`myapp::jobs` for `myapp::jobs::run`),
+  which Cronitor groups by instead of the file path. In 3.0.0 the group of an error
+  depended on the directory the process was started from. `filename` no longer depends on
+  the working directory or the build directory either (`src/jobs/import.rs`), and
+  `abs_path` is absolute.
+- Function names are normalized before they are sent: `{closure#3}` and the `{{closure}}`
+  of Rust 1.75 are both `{closure}`, generic arguments and a trailing `::h<hash>` are
+  removed, and a method is `myapp::Worker::run` for every compiler. In 3.0.0 a group
+  changed with the compiler version, with a closure added earlier in the same function and
+  with a changed type argument. The name as the compiler wrote it is sent as
+  `raw_function` when it differs.
+- `in_app` is decided by the source file and then by the crate. Frames from the Rust
+  toolchain, the cargo registry and git dependencies are not in-app, nor are the standard
+  library and a default list of runtime and framework crates (`tokio`, `futures`, `hyper`,
+  `tower`, `axum`, `actix`, `rayon`, `serde`, `tracing` and their families, among others).
+  In 3.0.0 a release build without debug information had every dependency in-app, and a
+  release build with `debug = "line-tables-only"` had most application frames not in-app,
+  because inlined functions have names without a path there.
+- The SDK's own frames are removed by their source file as well as by their name, so the
+  inlined `capture_error<...>` and `job_with<...>` frames of an optimized build no longer
+  appear in the stack.
+- A stack with no in-app frame is not sent. A binary built with `strip = true` has no
+  function names, and its events carried a stack of `<unknown>` and C library frames that
+  put every error of the program into one group. Such an event now has no `stacktrace`,
+  and Cronitor groups it by its type and message.
+- A `dyn Error` is named `Error` unless its `Debug` form starts with the name of a type or
+  enum variant (`ParseIntError { .. }`, `NotFound(..)`, `DiskFull`). In 3.0.0 the first
+  word of the `Debug` form was the type, so an error whose `Debug` prints its message
+  (`user 12345 not found`) had the type `user`, and one that starts with an id had a
+  group for every id.
 
 ### Changed
 
-- Panics inside `Client::job` are captured at level `fatal` (keeping the `"job panicked"`
-  value for non-string payloads).
-- Oversized (>900 KB) event trimming also drops breadcrumbs (oldest first, skipped when
-  dropping them cannot reach the limit) and contexts (largest non-default contexts before
-  default `os`/`device`/`runtime`) before trimming stack frames.
+- `tracing` and `log`: with `send_default_pii` off, e-mail and IP addresses in breadcrumb
+  messages, breadcrumb text fields and messages of events made from log records are
+  `[Filtered]`. Breadcrumb fields named like credentials are `[Filtered]`, and credentials
+  in breadcrumb field text are filtered.
+
+- HTTP request data (`tower`, `axum`, `actix`): with `send_default_pii` off, every query
+  value is `[Filtered]` and only the names are sent. Header values that are URLs
+  (`Referer`, ...) get the same query filter and lose their user info. `otp`, `pin` and
+  `ssn` are credential names. Header, cookie and query values are cut to 4000 characters.
+
+- The ingest key is sent in the `Authorization` header (`Sentry sentry_key=…`) instead of
+  `X-Sentry-Auth`. The HTTP client logs every request with its headers at `DEBUG` and hides
+  only `Authorization` and `Cookie`, so an application logging at `DEBUG` printed the key.
+- Credentials in the text of errors, messages, panics and breadcrumb messages are replaced
+  with `[Filtered]` before the event is sent: `Bearer` and `Basic` tokens, URL user info,
+  and `name=value` or `name: value` with the name of a credential. Cronitor removed these
+  on its side already; now they do not leave the machine. E-mail addresses are not masked.
+- The same credentials are replaced in ping messages: the `fail` message that `Client::job`
+  builds from an error or a panic, the `complete` message built from the return value, and
+  a message set with `PingOptions::message`. The message stays cut to 2000 characters.
+- A panic inside `Client::job` is captured at level `fatal` (keeping the `"job panicked"`
+  value for non-string payloads). It was `error`, the same as a job that returned an
+  `Err`. An alert rule on `level: [fatal]` now matches job panics. With the panic hook on
+  (the default) the event comes from the hook, with the mechanism `panic`; with
+  `Config::with_panic_hook(false)` it comes from the job, with the mechanism
+  `cronitor.job`.
+- The event of a job that returned an `Err` has the error's causes in its value when the
+  error prints them in its alternate (`{:#}`) form, as `anyhow::Error` and `eyre::Report`
+  do: `nightly import: read orders.csv: No such file or directory` instead of
+  `nightly import`. Other errors are sent as before, and so is the `fail` ping.
+- `Client::flush` returns `true` only when Cronitor accepted every event queued since the
+  last call. In 3.0.0 it returned `true` as soon as the queue was empty, also when the
+  events in it had been rate limited, rejected or lost to a network error, which is not
+  what the README said. A caller that treats `false` as "timed out" now also gets it for
+  lost events.
+- The stack of an event is recorded where the error is captured and resolved (function
+  names, files, source lines) on the background thread that sends it. In 3.0.0 the first
+  `capture_error` of a process blocked its caller for 130 to 440 ms while the process
+  read its own debug information; it now returns in under a millisecond.
+- Events are trimmed to what Cronitor stores: 200 KB of JSON (the size every Cronitor SDK uses) and 170 KB compressed, where
+  3.0.0 trimmed at 900 KB. Between the two sizes the server removed all of `extra` from
+  an event without a trace. An oversized event loses its source context first, then
+  `extra`, then breadcrumbs (oldest first, skipped when dropping them cannot reach the
+  limit), then contexts (the largest first, the default `os`, `device` and `runtime`
+  last), then all but the last 20 frames, then the remaining breadcrumbs, and
+  `extra._trimmed` says so.
+- An `extra` value is cut to the 1000 characters that Cronitor keeps of it (a value that
+  is not a string is kept as the start of its JSON text), and at most 49 values are sent.
+  `extra._trimmed` says how many values were cut or left out. This holds for the values
+  of a scope too; the values of the capture call come first.
+- The event queue holds at most about 20 MB of events as well as at most 1000 events. In
+  3.0.0 only the count was bounded: with an ingest host that did not answer, 1000 large
+  events held more than 800 MB. An event that does not fit is dropped and counted by
+  `Client::flush`.
+
+### Fixed
+
+- Documentation: the `capture_error` docs showed `error.as_ref()` for an `anyhow` error,
+  which does not compile (`&*error` does); `ErrorGroupListOptions::status` listed
+  `unresolved`, the statuses are `open`, `resolved` and `ignored`; the crate description
+  and the crate-level docs now mention error tracking; the README says that Rust 1.75 needs
+  the dependency versions of the committed `Cargo.lock`, that a process which aborts sends
+  no `fail` ping, and what each build profile gives a stack frame.
+- The published crate no longer contains `.github/`, `.cargo/config.toml` and
+  `.gitignore`.
+- Envelopes are sent with `User-Agent: cronitor-rust/<version>`, as pings and API calls
+  are. They were sent with `cronitor-rust` and no version.
+- The API key is no longer printed by the SDK's own types. `Error::Http`, which a failed
+  ping returns, printed the request URL in its `Display` and `Debug` forms, and the URL of
+  a ping holds the API key; it now prints the scheme, host and port and what went wrong
+  (`HTTP error: https://cronitor.link: Connection Failed: ...`), and it no longer has a
+  `source()`, because the wrapped `ureq::Error` prints the URL too. The `Debug` forms of
+  `Config`, `Client`, `Monitor`, `ErrorApp` and `ErrorGroup` print `"[redacted]"` for an
+  API key or ingest key. If you logged one of these with 3.0.0 or earlier, the key is in
+  that log.
+- A job that caught a panic itself and then failed with another panic passed on by
+  `std::panic::resume_unwind` (the panic of a joined thread or task) sent the second
+  panic's message with the first panic's stack. The recorded stack is now used only for
+  the panic it was recorded for, and is dropped when the job ends.
 
 ## [3.0.0] - 2026-12-05
 

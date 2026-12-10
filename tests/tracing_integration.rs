@@ -17,7 +17,10 @@ fn client_for(server: &MockServer, ingest_key: &str) -> Client {
     Client::new(
         Config::new()
             .with_ingest_key(ingest_key)
-            .with_ingest_url(server.base_url()),
+            .with_ingest_url(server.base_url())
+            // This test crate's name starts with `tracing_`, which the
+            // default in-app rule takes for a crate of the `tracing` family.
+            .with_in_app_include(["tracing_integration"]),
     )
 }
 
@@ -267,10 +270,134 @@ fn cronitor_prefixed_user_targets_and_field_caps_are_enforced() {
     assert_eq!(ev["extra"]["order"], 7);
     let blob = ev["extra"]["blob"].as_str().unwrap();
     assert!(blob.len() <= 8 * 1024);
-    assert!(blob.ends_with("..."));
+    // The layer cuts the field to 8 KiB with "..."; the event then keeps
+    // the first 1000 characters of an extra value and says so in `_trimmed`.
+    assert_eq!(blob.chars().count(), 1000);
+    assert!(blob.chars().all(|c| c == '\u{e9}'));
+    assert_eq!(
+        ev["extra"]["_trimmed"],
+        "1 extra value cut to 1000 characters"
+    );
     let crumbs = ev["breadcrumbs"]["values"].as_array().unwrap();
     assert_eq!(crumbs.len(), 1);
     let crumb_body = crumbs[0]["data"]["body"].as_str().unwrap();
     assert!(crumb_body.len() <= 8 * 1024);
     assert!(crumb_body.ends_with("..."));
+}
+
+/// What `loco_rs::Error::InternalServerError` prints with `{:?}`.
+#[derive(Debug)]
+struct InternalServerError;
+
+#[test]
+fn loco_controller_error_after_a_caught_panic_is_only_a_breadcrumb() {
+    let key = "30000000000000000000000000000005";
+    let server = MockServer::start();
+    common::collect_envelopes(&server, "/e", 200);
+    let client = client_for(&server, key);
+
+    let subscriber = tracing_subscriber::registry().with(cronitor::tracing::layer(client.clone()));
+    cronitor::with_scope(Scope::clear, || {
+        tracing::subscriber::with_default(subscriber, || {
+            // Loco's catch_panic logs the panic, then turns it into
+            // `Error::InternalServerError`, whose response logs this line.
+            tracing::event!(
+                target: "loco_rs::controller::middleware::catch_panic",
+                tracing::Level::ERROR,
+                err.msg = "order 7 exploded",
+                "server_panic"
+            );
+            tracing::event!(
+                target: "loco_rs::controller",
+                tracing::Level::ERROR,
+                error.msg = %"internal server error",
+                error.details = ?InternalServerError,
+                "controller_error"
+            );
+            // any other controller error is still an event
+            tracing::event!(
+                target: "loco_rs::controller",
+                tracing::Level::ERROR,
+                error.msg = %"record not found",
+                error.details = ?"Model(EntityNotFound)",
+                "controller_error"
+            );
+        });
+    });
+
+    assert!(client.flush(FLUSH));
+    let events = common::events(key);
+    assert_eq!(events.len(), 1, "{events:?}");
+    let values = events[0]["exception"]["values"].as_array().unwrap();
+    assert_eq!(values[0]["value"], "record not found");
+    let crumbs = events[0]["breadcrumbs"]["values"].as_array().unwrap();
+    let messages: Vec<_> = crumbs.iter().map(|c| c["message"].clone()).collect();
+    assert_eq!(messages, [json!("server_panic"), json!("controller_error")]);
+}
+
+#[test]
+fn addresses_and_secrets_in_log_text_are_filtered_without_pii() {
+    let key = "30000000000000000000000000000006";
+    let pii_key = "30000000000000000000000000000007";
+    let server = MockServer::start();
+    common::collect_envelopes(&server, "/e", 200);
+    let client = client_for(&server, key);
+    let pii_client = Client::new(
+        Config::new()
+            .with_ingest_key(pii_key)
+            .with_ingest_url(server.base_url())
+            .with_send_default_pii(true),
+    );
+
+    for client in [&client, &pii_client] {
+        let subscriber =
+            tracing_subscriber::registry().with(cronitor::tracing::layer(client.clone()));
+        cronitor::with_scope(Scope::clear, || {
+            tracing::subscriber::with_default(subscriber, || {
+                tracing::info!(
+                    peer = "10.1.2.3",
+                    api_token = "tok-123",
+                    note = "Authorization: Bearer abc.def",
+                    count = 3,
+                    "login by jane@mail.example from 192.168.0.9 at 12:34:56"
+                );
+                tracing::error!("cannot reach fe80::1 for jane@mail.example");
+            });
+        });
+        assert!(client.flush(FLUSH));
+    }
+
+    let events = common::events(key);
+    assert_eq!(events.len(), 1);
+    let ev = &events[0];
+    assert_eq!(
+        ev["message"]["formatted"],
+        "cannot reach [Filtered] for [Filtered]"
+    );
+    let crumb = &ev["breadcrumbs"]["values"][0];
+    assert_eq!(
+        crumb["message"],
+        "login by [Filtered] from [Filtered] at 12:34:56"
+    );
+    assert_eq!(crumb["data"]["peer"], "[Filtered]");
+    assert_eq!(crumb["data"]["api_token"], "[Filtered]");
+    assert_eq!(crumb["data"]["note"], "Authorization: Bearer [Filtered]");
+    assert_eq!(crumb["data"]["count"], 3);
+
+    // with PII the addresses stay, the credentials do not
+    let events = common::events(pii_key);
+    assert_eq!(events.len(), 1);
+    let ev = &events[0];
+    assert_eq!(
+        ev["message"]["formatted"],
+        "cannot reach fe80::1 for jane@mail.example"
+    );
+    let crumb = &ev["breadcrumbs"]["values"][0];
+    assert_eq!(
+        crumb["message"],
+        "login by jane@mail.example from 192.168.0.9 at 12:34:56"
+    );
+    assert_eq!(crumb["data"]["peer"], "10.1.2.3");
+    assert_eq!(crumb["data"]["api_token"], "[Filtered]");
+    assert_eq!(crumb["data"]["note"], "Authorization: Bearer [Filtered]");
 }

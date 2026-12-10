@@ -4,7 +4,6 @@
 //! By default, `ERROR` events are captured as Cronitor events and `WARN`/`INFO`
 //! events are recorded as breadcrumbs on the active [`crate::Scope`].
 
-use std::backtrace::Backtrace;
 use std::error::Error as StdError;
 use std::fmt;
 
@@ -18,8 +17,8 @@ use tracing_subscriber::Layer;
 use crate::capture::{
     debug_type_name, exception_value, Mechanism, MAX_CHAINED_ERRORS, MAX_MESSAGE_LENGTH,
 };
+use crate::pii::{log_field, log_text};
 use crate::scope::{add_breadcrumb, Breadcrumb};
-use crate::stack;
 use crate::util::{
     debug_text_bounded, display_text_bounded, in_sdk, is_sdk_target, truncate_bytes_with_ellipsis,
     with_in_sdk, MAX_LOG_FIELD_BYTES,
@@ -84,54 +83,55 @@ where
             return;
         }
         let meta = event.metadata();
-        let target = meta.target();
+        // A record of the `log` bridge has the target `log`; its own target
+        // is in the field `log.target`.
+        let origin = Origin::of(event);
+        let target = origin.target.as_deref().unwrap_or(meta.target());
         if is_sdk_target(target) {
             return;
         }
 
         let level = *meta.level();
-        let breadcrumb_only = is_breadcrumb_only_target(target);
+        let breadcrumb_only = is_breadcrumb_only_target(target) || origin.follows_a_panic;
         with_in_sdk(|| {
             if level <= self.event_level && !breadcrumb_only {
-                self.capture_event(event);
+                self.capture_event(event, target, &origin);
             } else if level <= self.breadcrumb_level
                 || (level <= self.event_level && breadcrumb_only)
             {
-                record_breadcrumb(event);
+                record_breadcrumb(event, target, self.client.config.send_default_pii());
             }
         });
     }
 }
 
 impl CronitorLayer {
-    fn capture_event(&self, event: &Event<'_>) {
+    fn capture_event(&self, event: &Event<'_>, target: &str, origin: &Origin) {
         let meta = event.metadata();
-        let target = meta.target();
         let mapped_level = map_level(*meta.level());
 
         let mut visitor = FieldVisitor::new(true);
         event.record(&mut visitor);
 
-        let message = visitor.take_message();
+        let send_default_pii = self.client.config.send_default_pii();
+        let message = visitor
+            .take_message()
+            .map(|message| log_text(message, send_default_pii));
         let mut extra = visitor.fields;
-        if let Some(location) = format_location(meta.file(), meta.line()) {
+        let (file, line) = match &origin.target {
+            Some(_) => (origin.file.as_deref(), origin.line),
+            None => (meta.file(), meta.line()),
+        };
+        if let Some(location) = format_location(file, line) {
             extra.insert("tracing.location".into(), Value::String(location));
         }
 
+        // the stack of an error chain goes to the error itself, the newest value
+        let tracing_stack = visitor.error_chain.is_some();
         let exceptions = if let Some(chain) = visitor.error_chain {
-            let frames = stack::tracing_frames(&Backtrace::force_capture());
-            let mut frames = Some(frames);
             let mut values: Vec<Value> = chain
                 .into_iter()
-                .map(|(name, value)| {
-                    exception_value(
-                        &name,
-                        None,
-                        &value,
-                        Mechanism::TRACING,
-                        frames.take().unwrap_or_default(),
-                    )
-                })
+                .map(|(name, value)| exception_value(&name, None, &value, Mechanism::TRACING))
                 .collect();
             values.reverse();
             Some(values)
@@ -145,7 +145,6 @@ impl CronitorLayer {
                 Some(target),
                 &error_msg,
                 Mechanism::TRACING,
-                Vec::new(),
             )])
         } else {
             None
@@ -163,20 +162,22 @@ impl CronitorLayer {
             formatted_message,
             extra,
             exceptions,
+            tracing_stack,
         );
     }
 }
 
-fn record_breadcrumb(event: &Event<'_>) {
+fn record_breadcrumb(event: &Event<'_>, target: &str, send_default_pii: bool) {
     let meta = event.metadata();
     let mut visitor = FieldVisitor::new(false);
     event.record(&mut visitor);
 
     let message = visitor.take_message().unwrap_or_default();
-    let mut crumb = Breadcrumb::new(message)
-        .category(meta.target())
+    let mut crumb = Breadcrumb::new(log_text(message, send_default_pii))
+        .category(target)
         .level(map_level(*meta.level()));
     for (key, value) in visitor.fields {
+        let value = log_field(&key, value, send_default_pii);
         crumb = crumb.data(key, value);
     }
     add_breadcrumb(crumb);
@@ -204,6 +205,59 @@ fn format_location(file: Option<&str>, line: Option<u32>) -> Option<String> {
         Some(line) => format!("{file}:{line}"),
         None => file.to_string(),
     })
+}
+
+/// The fields that the `log` bridge (`tracing-log`) adds to a `log` record.
+/// It also says whether the event is Loco's `controller_error` line for the
+/// `InternalServerError` that Loco's `catch_panic` makes of a panic: the
+/// panic hook already reported that panic.
+#[derive(Default)]
+struct Origin {
+    target: Option<String>,
+    file: Option<String>,
+    line: Option<u32>,
+    follows_a_panic: bool,
+}
+
+impl Origin {
+    fn of(event: &Event<'_>) -> Self {
+        let mut origin = Self::default();
+        if matches!(event.metadata().target(), "log" | "loco_rs::controller") {
+            event.record(&mut origin);
+        }
+        origin
+    }
+}
+
+impl Visit for Origin {
+    fn record_str(&mut self, field: &Field, value: &str) {
+        match field.name() {
+            "log.target" => self.target = Some(value.to_string()),
+            "log.file" => self.file = Some(value.to_string()),
+            _ => {}
+        }
+    }
+
+    fn record_u64(&mut self, field: &Field, value: u64) {
+        if field.name() == "log.line" {
+            self.line = u32::try_from(value).ok();
+        }
+    }
+
+    fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
+        if field.name() == "error.details" {
+            self.follows_a_panic = debug_text_bounded(value, 64) == "InternalServerError";
+        }
+    }
+}
+
+/// True for the fields of the `log` bridge, which say where a record was
+/// logged, not what happened.
+fn is_bridge_field(name: &str) -> bool {
+    matches!(
+        name,
+        "log.target" | "log.module_path" | "log.file" | "log.line"
+    )
 }
 
 struct FieldVisitor {
@@ -236,6 +290,9 @@ impl FieldVisitor {
     }
 
     fn can_record(&self, name: &str) -> bool {
+        if is_bridge_field(name) {
+            return false;
+        }
         name == "message"
             || (self.capture_error_chain && name == "error.msg")
             || self.fields.len() < MAX_TRACING_FIELDS
