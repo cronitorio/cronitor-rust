@@ -84,17 +84,17 @@ where
         let meta = event.metadata();
         // A record of the `log` bridge has the target `log`; its own target
         // is in the field `log.target`.
-        let bridged = Bridged::of(event);
-        let target = bridged.target.as_deref().unwrap_or(meta.target());
+        let origin = Origin::of(event);
+        let target = origin.target.as_deref().unwrap_or(meta.target());
         if is_sdk_target(target) {
             return;
         }
 
         let level = *meta.level();
-        let breadcrumb_only = is_breadcrumb_only_target(target);
+        let breadcrumb_only = is_breadcrumb_only_target(target) || origin.follows_a_panic;
         with_in_sdk(|| {
             if level <= self.event_level && !breadcrumb_only {
-                self.capture_event(event, target, &bridged);
+                self.capture_event(event, target, &origin);
             } else if level <= self.breadcrumb_level
                 || (level <= self.event_level && breadcrumb_only)
             {
@@ -105,7 +105,7 @@ where
 }
 
 impl CronitorLayer {
-    fn capture_event(&self, event: &Event<'_>, target: &str, bridged: &Bridged) {
+    fn capture_event(&self, event: &Event<'_>, target: &str, origin: &Origin) {
         let meta = event.metadata();
         let mapped_level = map_level(*meta.level());
 
@@ -114,8 +114,8 @@ impl CronitorLayer {
 
         let message = visitor.take_message();
         let mut extra = visitor.fields;
-        let (file, line) = match &bridged.target {
-            Some(_) => (bridged.file.as_deref(), bridged.line),
+        let (file, line) = match &origin.target {
+            Some(_) => (origin.file.as_deref(), origin.line),
             None => (meta.file(), meta.line()),
         };
         if let Some(location) = format_location(file, line) {
@@ -203,24 +203,28 @@ fn format_location(file: Option<&str>, line: Option<u32>) -> Option<String> {
 }
 
 /// The fields that the `log` bridge (`tracing-log`) adds to a `log` record.
+/// It also says whether the event is Loco's `controller_error` line for the
+/// `InternalServerError` that Loco's `catch_panic` makes of a panic: the
+/// panic hook already reported that panic.
 #[derive(Default)]
-struct Bridged {
+struct Origin {
     target: Option<String>,
     file: Option<String>,
     line: Option<u32>,
+    follows_a_panic: bool,
 }
 
-impl Bridged {
+impl Origin {
     fn of(event: &Event<'_>) -> Self {
-        let mut bridged = Self::default();
-        if event.metadata().target() == "log" {
-            event.record(&mut bridged);
+        let mut origin = Self::default();
+        if matches!(event.metadata().target(), "log" | "loco_rs::controller") {
+            event.record(&mut origin);
         }
-        bridged
+        origin
     }
 }
 
-impl Visit for Bridged {
+impl Visit for Origin {
     fn record_str(&mut self, field: &Field, value: &str) {
         match field.name() {
             "log.target" => self.target = Some(value.to_string()),
@@ -235,7 +239,11 @@ impl Visit for Bridged {
         }
     }
 
-    fn record_debug(&mut self, _field: &Field, _value: &dyn fmt::Debug) {}
+    fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
+        if field.name() == "error.details" {
+            self.follows_a_panic = debug_text_bounded(value, 64) == "InternalServerError";
+        }
+    }
 }
 
 /// True for the fields of the `log` bridge, which say where a record was

@@ -284,3 +284,53 @@ fn cronitor_prefixed_user_targets_and_field_caps_are_enforced() {
     assert!(crumb_body.len() <= 8 * 1024);
     assert!(crumb_body.ends_with("..."));
 }
+
+/// What `loco_rs::Error::InternalServerError` prints with `{:?}`.
+#[derive(Debug)]
+struct InternalServerError;
+
+#[test]
+fn loco_controller_error_after_a_caught_panic_is_only_a_breadcrumb() {
+    let key = "30000000000000000000000000000005";
+    let server = MockServer::start();
+    common::collect_envelopes(&server, "/e", 200);
+    let client = client_for(&server, key);
+
+    let subscriber = tracing_subscriber::registry().with(cronitor::tracing::layer(client.clone()));
+    cronitor::with_scope(Scope::clear, || {
+        tracing::subscriber::with_default(subscriber, || {
+            // Loco's catch_panic logs the panic, then turns it into
+            // `Error::InternalServerError`, whose response logs this line.
+            tracing::event!(
+                target: "loco_rs::controller::middleware::catch_panic",
+                tracing::Level::ERROR,
+                err.msg = "order 7 exploded",
+                "server_panic"
+            );
+            tracing::event!(
+                target: "loco_rs::controller",
+                tracing::Level::ERROR,
+                error.msg = %"internal server error",
+                error.details = ?InternalServerError,
+                "controller_error"
+            );
+            // any other controller error is still an event
+            tracing::event!(
+                target: "loco_rs::controller",
+                tracing::Level::ERROR,
+                error.msg = %"record not found",
+                error.details = ?"Model(EntityNotFound)",
+                "controller_error"
+            );
+        });
+    });
+
+    assert!(client.flush(FLUSH));
+    let events = common::events(key);
+    assert_eq!(events.len(), 1, "{events:?}");
+    let values = events[0]["exception"]["values"].as_array().unwrap();
+    assert_eq!(values[0]["value"], "record not found");
+    let crumbs = events[0]["breadcrumbs"]["values"].as_array().unwrap();
+    let messages: Vec<_> = crumbs.iter().map(|c| c["message"].clone()).collect();
+    assert_eq!(messages, [json!("server_panic"), json!("controller_error")]);
+}
