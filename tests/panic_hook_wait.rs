@@ -27,6 +27,9 @@ fn the_panic_hook_does_not_hold_a_thread_that_goes_on_after_the_panic() {
             .with_ingest_url(server.base_url()),
     );
 
+    // The bound is well under SLOW, not near zero: the first panic of a
+    // process walks the stack, which takes hundreds of milliseconds in a
+    // debug build under a tracer.
     // 1. A panic on a worker thread that something catches, as a server
     //    does for a request. The thread has more work to do, so the hook
     //    hands the event to the sending thread and returns.
@@ -39,7 +42,7 @@ fn the_panic_hook_does_not_hold_a_thread_that_goes_on_after_the_panic() {
     .join()
     .unwrap();
     assert!(
-        held < Duration::from_millis(400),
+        held < Duration::from_millis(900),
         "the panicking thread was held for {held:?}"
     );
     // the event is not lost: it arrives when the host answers
