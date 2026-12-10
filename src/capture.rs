@@ -1428,10 +1428,10 @@ mod tests {
         assert!(!recorded(), "the last job on the thread drops it");
     }
 
+    // with `panic = "abort"` the hook always waits
+    #[cfg(not(panic = "abort"))]
     #[test]
     fn the_panic_hook_waits_only_where_the_process_is_about_to_end() {
-        // these tests are built to unwind
-        assert!(!cfg!(panic = "abort"));
         assert!(hook_waits(Some("main"), false));
         // a job that captures its failure waits itself, after the fail ping
         assert!(!hook_waits(Some("main"), true));

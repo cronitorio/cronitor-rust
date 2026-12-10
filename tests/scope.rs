@@ -214,22 +214,18 @@ fn bind_scope_isolates_two_interleaved_futures_and_restores_on_panic() {
     scope_b.set_user(Some(User::new().id("bob")));
     scope_b.set_tag("req", "B");
 
-    let mut fut_a = Box::pin(
-        TwoStepTask {
-            step: 0,
-            id: "task-a",
-            client: client.clone(),
-        }
-        .bind_scope(scope_a),
-    );
-    let mut fut_b = Box::pin(
-        TwoStepTask {
-            step: 0,
-            id: "task-b",
-            client: client.clone(),
-        }
-        .bind_scope(scope_b),
-    );
+    let mut fut_a = std::pin::pin!(TwoStepTask {
+        step: 0,
+        id: "task-a",
+        client: client.clone(),
+    }
+    .bind_scope(scope_a));
+    let mut fut_b = std::pin::pin!(TwoStepTask {
+        step: 0,
+        id: "task-b",
+        client: client.clone(),
+    }
+    .bind_scope(scope_b));
 
     let waker = noop_waker();
     let mut cx = Context::from_waker(&waker);

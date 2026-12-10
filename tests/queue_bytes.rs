@@ -26,7 +26,7 @@ fn the_queue_holds_about_20_mb_of_events_not_1000_events_of_any_size() {
     let queued = (0..300)
         .filter(|i| {
             client
-                .capture_message(&format!("message {i}"), CaptureOptions::new())
+                .capture_message(format!("message {i}"), CaptureOptions::new())
                 .is_some()
         })
         .count();
