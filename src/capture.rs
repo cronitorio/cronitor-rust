@@ -37,7 +37,7 @@ const MAX_FINGERPRINT_PART_LENGTH: usize = 1024;
 pub(crate) const MAX_FIELD_LENGTH: usize = 255;
 const MAX_TYPE_LENGTH: usize = 128;
 const MAX_MECHANISM_LENGTH: usize = 64;
-const MAX_CHAINED_ERRORS: usize = 10;
+pub(crate) const MAX_CHAINED_ERRORS: usize = 10;
 /// How many captured errors one job run remembers, to not send them twice.
 const MAX_REMEMBERED_CAPTURES: usize = 1000;
 /// How long a failed job waits for its event to be sent.
@@ -431,6 +431,16 @@ impl Mechanism {
         kind: "panic",
         handled: false,
     };
+    #[cfg(feature = "tracing")]
+    pub(crate) const TRACING: Self = Self {
+        kind: "tracing",
+        handled: true,
+    };
+    #[cfg(feature = "actix")]
+    pub(crate) const ACTIX: Self = Self {
+        kind: "actix",
+        handled: false,
+    };
 }
 
 /// What made a job fail.
@@ -608,6 +618,44 @@ impl Client {
             .then_some(event_id)
     }
 
+    #[cfg(any(feature = "tracing", feature = "log", feature = "actix"))]
+    pub(crate) fn capture_integration_event(
+        &self,
+        level: Level,
+        logger: Option<&str>,
+        message: Option<&str>,
+        extra: Map<String, Value>,
+        exceptions: Option<Vec<Value>>,
+    ) -> Option<String> {
+        guarded(|| {
+            if !self.transport.ready() {
+                return None;
+            }
+            let mut options = CaptureOptions::new().level(level);
+            for (key, value) in extra {
+                options = options.extra(key, value);
+            }
+            let unhandled = exceptions
+                .iter()
+                .flatten()
+                .any(|value| value.pointer("/mechanism/handled") == Some(&Value::Bool(false)));
+            let (event_id, mut event) = self.base_event(options, level, None, !unhandled);
+            if let Some(logger) = logger {
+                event.insert("logger".into(), json!(truncate(logger, MAX_FIELD_LENGTH)));
+            }
+            if let Some(message) = message {
+                event.insert(
+                    "message".into(),
+                    json!({"formatted": truncate(message, MAX_MESSAGE_LENGTH)}),
+                );
+            }
+            if let Some(values) = exceptions.filter(|v| !v.is_empty()) {
+                event.insert("exception".into(), json!({"values": values}));
+            }
+            self.submit(event_id, event)
+        })
+    }
+
     /// The fields every event has. `bound` is the key and environment of the
     /// [`Monitor`] the capture was made through.
     fn base_event(
@@ -701,7 +749,17 @@ impl Client {
         event.insert("extra".into(), Value::Object(extra));
         event.insert("contexts".into(), Value::Object(contexts));
         event.insert("sdk".into(), sdk_info());
-        if let Some(user) = scope.user().and_then(User::to_value) {
+        let mut user = scope.user().and_then(User::to_value);
+        if self.config.send_default_pii() {
+            if let Some(ip) = scope.client_ip() {
+                if let Some(Value::Object(ref mut map)) = user {
+                    map.entry("ip_address".to_string()).or_insert_with(|| {
+                        Value::String(truncate(ip, MAX_FIELD_LENGTH).to_string())
+                    });
+                }
+            }
+        }
+        if let Some(user) = user {
             event.insert("user".into(), user);
         }
         if !scope.breadcrumbs().is_empty() {
@@ -833,7 +891,7 @@ fn guarded(capture: impl FnOnce() -> Option<String>) -> Option<String> {
 }
 
 /// One entry of `exception.values`. `frames` are oldest call first.
-fn exception_value(
+pub(crate) fn exception_value(
     name: &str,
     module: Option<&str>,
     value: &str,
@@ -945,7 +1003,7 @@ fn leading_type_word(text: &str) -> String {
 
 /// The first word of an error's `Debug` form, which for a derived `Debug` is
 /// the name of the type or of the enum variant. `Error` when there is none.
-fn debug_type_name<E: Debug + ?Sized>(error: &E) -> String {
+pub(crate) fn debug_type_name<E: Debug + ?Sized>(error: &E) -> String {
     let (prefix, _) = debug_prefix(error, 2 * MAX_TYPE_LENGTH);
     leading_type_word(&prefix)
 }

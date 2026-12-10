@@ -26,7 +26,8 @@ pub const DEFAULT_INGEST_TIMEOUT: Duration = Duration::from_secs(5);
 /// | `ingest_timeout` | `CRONITOR_INGEST_TIMEOUT` (seconds, default 5) |
 /// | `release`     | `CRONITOR_RELEASE`     |
 ///
-/// `capture_exceptions` (default `true`) has no environment variable.
+/// `capture_exceptions` (default `true`) and `send_default_pii` (default `false`)
+/// have no environment variables.
 ///
 /// Settings can also be set in code with the builder-style methods.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,6 +42,7 @@ pub struct Config {
     ingest_timeout: Duration,
     release: Option<String>,
     capture_exceptions: bool,
+    send_default_pii: bool,
 }
 
 impl Default for Config {
@@ -64,6 +66,7 @@ impl Config {
             ingest_timeout: DEFAULT_INGEST_TIMEOUT,
             release: None,
             capture_exceptions: true,
+            send_default_pii: false,
         }
     }
 
@@ -92,6 +95,7 @@ impl Config {
                 .unwrap_or(DEFAULT_INGEST_TIMEOUT),
             release: env_var("CRONITOR_RELEASE"),
             capture_exceptions: true,
+            send_default_pii: false,
         }
     }
 
@@ -166,6 +170,14 @@ impl Config {
         self
     }
 
+    /// Whether HTTP request integrations include personally identifiable
+    /// information such as cookies, forwarding headers, and client IP
+    /// addresses (default `false`).
+    pub fn with_send_default_pii(mut self, send_default_pii: bool) -> Self {
+        self.send_default_pii = send_default_pii;
+        self
+    }
+
     /// The configured API key, if any.
     pub fn api_key(&self) -> Option<&str> {
         self.api_key.as_deref()
@@ -215,6 +227,11 @@ impl Config {
     /// Whether failed jobs are captured by default.
     pub fn capture_exceptions(&self) -> bool {
         self.capture_exceptions
+    }
+
+    /// Whether HTTP request integrations include default PII.
+    pub fn send_default_pii(&self) -> bool {
+        self.send_default_pii
     }
 }
 

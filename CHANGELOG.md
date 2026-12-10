@@ -21,6 +21,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Optional `anyhow` Cargo feature adding `Client::capture_anyhow` and
   `Monitor::capture_anyhow`, preserving `error.chain()` and using the error's own captured
   backtrace when available (e.g. with `RUST_LIB_BACKTRACE=1`).
+- `Config::with_send_default_pii` / `Config::send_default_pii` (default `false`) controlling
+  whether HTTP request integrations include cookies, forwarding headers, `env.REMOTE_ADDR`,
+  and automatic `user.ip_address`.
+- Optional `tracing` Cargo feature (`cronitor::tracing::layer` / `CronitorLayer`) capturing
+  `tracing` events and breadcrumbs, with `error` field exception chains (stack trimmed to
+  the caller), Loco `error.msg` controller error mapping, and duplicate-target suppression.
+- Optional `log` Cargo feature (`cronitor::log::Logger`) wrapping any `log::Log` to capture
+  `ERROR` records as events and `WARN`/`INFO` records as breadcrumbs while forwarding all
+  records.
+- Optional `tower` and `axum` Cargo features (`cronitor::tower::CronitorLayer` /
+  `CronitorService`) binding per-request isolated scopes with scrubbed request metadata,
+  sensitive header/query filtering, and `axum` `MatchedPath` transactions and `ConnectInfo`
+  client IPs.
+- Optional `actix` Cargo feature (`cronitor::actix::Cronitor`) providing an `actix-web`
+  middleware that binds per-request scopes with scrubbed request metadata and route
+  transactions and captures 5xx `actix_web::Error` responses.
 
 ### Changed
 

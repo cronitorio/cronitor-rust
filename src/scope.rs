@@ -212,6 +212,7 @@ pub struct Scope {
     fingerprint: Option<Vec<String>>,
     level: Option<Level>,
     request: Option<Value>,
+    client_ip: Option<String>,
     ops: Option<Vec<(u64, ScopeOp)>>,
 }
 
@@ -227,6 +228,7 @@ impl Clone for Scope {
             fingerprint: self.fingerprint.clone(),
             level: self.level,
             request: self.request.clone(),
+            client_ip: self.client_ip.clone(),
             ops: None,
         }
     }
@@ -244,6 +246,7 @@ impl fmt::Debug for Scope {
             .field("fingerprint", &self.fingerprint)
             .field("level", &self.level)
             .field("request", &self.request)
+            .field("client_ip", &self.client_ip)
             .finish()
     }
 }
@@ -436,6 +439,15 @@ impl Scope {
             }
         }
     }
+
+    pub(crate) fn client_ip(&self) -> Option<&str> {
+        self.client_ip.as_deref()
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn set_client_ip(&mut self, client_ip: Option<String>) {
+        self.client_ip = client_ip;
+    }
 }
 
 struct ActiveConfigureGuard {
@@ -590,6 +602,59 @@ where
 /// Append a breadcrumb to the scope currently in effect on this thread.
 pub fn add_breadcrumb(breadcrumb: Breadcrumb) {
     configure_scope(|scope| scope.add_breadcrumb(breadcrumb));
+}
+
+#[cfg(any(feature = "tower", feature = "actix"))]
+pub(crate) fn run_with_scope<F, R>(scope: &mut Scope, body: F) -> R
+where
+    F: FnOnce() -> R,
+{
+    let mut slot_scope = Some(std::mem::take(scope));
+    let swapped = BOUND_SCOPE
+        .try_with(|cell| {
+            cell.try_borrow_mut()
+                .ok()
+                .map(|mut slot| std::mem::replace(&mut *slot, slot_scope.take()))
+        })
+        .ok()
+        .flatten();
+    struct RestoreMut<'a> {
+        target: &'a mut Scope,
+        previous: Option<Scope>,
+    }
+    impl Drop for RestoreMut<'_> {
+        fn drop(&mut self) {
+            let previous = self.previous.take();
+            let _ = BOUND_DEPTH.try_with(|depth| depth.set(depth.get().saturating_sub(1)));
+            let current = BOUND_SCOPE
+                .try_with(|cell| {
+                    cell.try_borrow_mut()
+                        .ok()
+                        .and_then(|mut slot| std::mem::replace(&mut *slot, previous))
+                })
+                .ok()
+                .flatten();
+            if let Some(current) = current {
+                *self.target = current;
+            }
+        }
+    }
+    let _guard = match swapped {
+        Some(previous) => {
+            let _ = BOUND_DEPTH.try_with(|depth| depth.set(depth.get() + 1));
+            Some(RestoreMut {
+                target: scope,
+                previous,
+            })
+        }
+        None => {
+            if let Some(restored) = slot_scope {
+                *scope = restored;
+            }
+            None
+        }
+    };
+    body()
 }
 
 struct RestoreBoundScope(Option<Scope>);

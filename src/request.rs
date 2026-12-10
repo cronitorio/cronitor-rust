@@ -1,0 +1,262 @@
+//! Shared HTTP request normalization and PII/sensitive-field scrubbing for
+//! web framework integrations.
+
+use serde_json::{json, Map, Value};
+
+const FILTERED: &str = "[Filtered]";
+
+const SENSITIVE_NAME_SUBSTRINGS: [&str; 13] = [
+    "token",
+    "secret",
+    "password",
+    "passwd",
+    "api-key",
+    "apikey",
+    "api_key",
+    "auth",
+    "session",
+    "csrf",
+    "xsrf",
+    "signature",
+    "credential",
+];
+
+const SENSITIVE_QUERY_EXACT: [&str; 4] = ["pwd", "key", "sig", "code"];
+
+const PII_HEADERS: [&str; 7] = [
+    "cookie",
+    "set-cookie",
+    "x-forwarded-for",
+    "x-real-ip",
+    "forwarded",
+    "cf-connecting-ip",
+    "true-client-ip",
+];
+
+pub(crate) fn is_sensitive_header_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    SENSITIVE_NAME_SUBSTRINGS
+        .iter()
+        .any(|needle| lower.contains(needle))
+}
+
+fn is_pii_header_name(lower_name: &str) -> bool {
+    PII_HEADERS.contains(&lower_name)
+}
+
+fn is_sensitive_query_key(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    SENSITIVE_QUERY_EXACT.contains(&lower.as_str())
+        || SENSITIVE_NAME_SUBSTRINGS
+            .iter()
+            .any(|needle| lower.contains(needle))
+}
+
+pub(crate) fn filter_query_string(query: &str) -> String {
+    query
+        .split('&')
+        .map(|part| match part.split_once('=') {
+            Some((key, _)) if is_sensitive_query_key(key) => format!("{key}={FILTERED}"),
+            _ => part.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+fn scrub_cookie_header(value: &str, cookies: &mut Map<String, Value>) -> String {
+    let mut parts = Vec::new();
+    for segment in value.split(';') {
+        let trimmed = segment.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some((name, val)) = trimmed.split_once('=') {
+            let name = name.trim();
+            let val = val.trim();
+            if !name.is_empty() {
+                let scrubbed = if is_sensitive_header_name(name) {
+                    FILTERED
+                } else {
+                    val
+                };
+                cookies.insert(name.to_string(), Value::String(scrubbed.to_string()));
+                parts.push(format!("{name}={scrubbed}"));
+                continue;
+            }
+        }
+        parts.push(trimmed.to_string());
+    }
+    parts.join("; ")
+}
+
+fn scrub_set_cookie_header(value: &str) -> String {
+    let (first, rest) = match value.split_once(';') {
+        Some((first, rest)) => (first, Some(rest)),
+        None => (value, None),
+    };
+    let Some((name, _)) = first.split_once('=') else {
+        return value.to_string();
+    };
+    if !is_sensitive_header_name(name.trim()) {
+        return value.to_string();
+    }
+    match rest {
+        Some(rest) => format!("{}={FILTERED};{rest}", name.trim()),
+        None => format!("{}={FILTERED}", name.trim()),
+    }
+}
+
+fn strip_userinfo(host: &str) -> &str {
+    host.rsplit('@').next().unwrap_or(host)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_request_json<'a, I>(
+    method: &str,
+    scheme: &str,
+    host: Option<&str>,
+    path: &str,
+    query: Option<&str>,
+    headers: I,
+    client_ip: Option<&str>,
+    send_default_pii: bool,
+) -> Value
+where
+    I: IntoIterator<Item = (&'a str, &'a str, bool)>,
+{
+    let host = host
+        .map(str::trim)
+        .map(strip_userinfo)
+        .filter(|h| !h.is_empty());
+    let url = match host {
+        Some(host) => format!("{scheme}://{host}{path}"),
+        None => path.to_string(),
+    };
+
+    let mut header_map: Map<String, Value> = Map::new();
+    let mut cookies: Map<String, Value> = Map::new();
+
+    for (name, value, is_sensitive_value) in headers {
+        let lower = name.to_ascii_lowercase();
+        if !send_default_pii && is_pii_header_name(&lower) {
+            continue;
+        }
+
+        let clean_value = if is_sensitive_value || is_sensitive_header_name(&lower) {
+            FILTERED.to_string()
+        } else if lower == "cookie" {
+            scrub_cookie_header(value, &mut cookies)
+        } else if lower == "set-cookie" {
+            scrub_set_cookie_header(value)
+        } else {
+            value.to_string()
+        };
+
+        let separator = if lower == "cookie" { "; " } else { ", " };
+        match header_map.get_mut(&lower) {
+            Some(Value::String(existing)) => {
+                if existing != FILTERED {
+                    if clean_value == FILTERED {
+                        *existing = FILTERED.to_string();
+                    } else if !clean_value.is_empty() {
+                        if !existing.is_empty() {
+                            existing.push_str(separator);
+                        }
+                        existing.push_str(&clean_value);
+                    }
+                }
+            }
+            _ => {
+                header_map.insert(lower, Value::String(clean_value));
+            }
+        }
+    }
+
+    let mut request = Map::new();
+    request.insert("url".into(), Value::String(url));
+    request.insert("method".into(), Value::String(method.to_string()));
+    if let Some(query) = query.filter(|q| !q.is_empty()) {
+        request.insert(
+            "query_string".into(),
+            Value::String(filter_query_string(query)),
+        );
+    }
+    request.insert("headers".into(), Value::Object(header_map));
+    if send_default_pii && !cookies.is_empty() {
+        request.insert("cookies".into(), Value::Object(cookies));
+    }
+    if send_default_pii {
+        if let Some(ip) = client_ip.filter(|ip| !ip.is_empty()) {
+            request.insert("env".into(), json!({"REMOTE_ADDR": ip}));
+        }
+    }
+    Value::Object(request)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filters_sensitive_query_parameters_without_false_positives() {
+        let filtered = filter_query_string(
+            "page=2&token=abc&api_key=k1&pwd=secret&key=raw&sig=s1&code=c1&monkey=ok&zipcode=94107&design=v2&access_token=at&refresh_token=rt&flag",
+        );
+        assert_eq!(
+            filtered,
+            "page=2&token=[Filtered]&api_key=[Filtered]&pwd=[Filtered]&key=[Filtered]&sig=[Filtered]&code=[Filtered]&monkey=ok&zipcode=94107&design=v2&access_token=[Filtered]&refresh_token=[Filtered]&flag"
+        );
+    }
+
+    #[test]
+    fn builds_request_with_and_without_pii() {
+        let headers = [
+            ("Host", "api.example.com", false),
+            ("Authorization", "Bearer topsecret", false),
+            ("X-Api-Key", "k_live_123", false),
+            ("X-Custom", "hello", false),
+            ("Cookie", "session_id=s123; theme=dark", false),
+            ("X-Forwarded-For", "198.51.100.7", false),
+        ];
+
+        let no_pii = build_request_json(
+            "POST",
+            "https",
+            Some("api.example.com"),
+            "/orders/42",
+            Some("token=abc&page=1"),
+            headers,
+            Some("203.0.113.5"),
+            false,
+        );
+        assert_eq!(no_pii["url"], "https://api.example.com/orders/42");
+        assert_eq!(no_pii["query_string"], "token=[Filtered]&page=1");
+        assert_eq!(no_pii["method"], "POST");
+        assert_eq!(no_pii["headers"]["authorization"], "[Filtered]");
+        assert_eq!(no_pii["headers"]["x-api-key"], "[Filtered]");
+        assert_eq!(no_pii["headers"]["x-custom"], "hello");
+        assert!(no_pii["headers"].get("cookie").is_none());
+        assert!(no_pii["headers"].get("x-forwarded-for").is_none());
+        assert!(no_pii.get("cookies").is_none());
+        assert!(no_pii.get("env").is_none());
+
+        let with_pii = build_request_json(
+            "POST",
+            "https",
+            Some("api.example.com"),
+            "/orders/42",
+            Some("token=abc&page=1"),
+            headers,
+            Some("203.0.113.5"),
+            true,
+        );
+        assert_eq!(with_pii["headers"]["authorization"], "[Filtered]");
+        assert_eq!(with_pii["headers"]["x-api-key"], "[Filtered]");
+        assert_eq!(with_pii["headers"]["x-forwarded-for"], "198.51.100.7");
+        assert_eq!(
+            with_pii["cookies"],
+            json!({"session_id": "[Filtered]", "theme": "dark"})
+        );
+        assert_eq!(with_pii["env"], json!({"REMOTE_ADDR": "203.0.113.5"}));
+    }
+}

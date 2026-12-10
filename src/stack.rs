@@ -62,6 +62,21 @@ pub(crate) fn anyhow_frames(backtrace: &Backtrace) -> Vec<Value> {
         .collect()
 }
 
+/// The frames of a `tracing` event capture as event JSON, oldest call first,
+/// dropping `cronitor`, `tracing`, `tracing_core`, and `tracing_subscriber`
+/// frames on top so the function that emitted the event is first.
+#[cfg(feature = "tracing")]
+pub(crate) fn tracing_frames(backtrace: &Backtrace) -> Vec<Value> {
+    if backtrace.status() != BacktraceStatus::Captured {
+        return Vec::new();
+    }
+    let mut sources = HashMap::new();
+    select_tracing(parse(&backtrace.to_string()))
+        .iter()
+        .map(|frame| frame_json(frame, &mut sources))
+        .collect()
+}
+
 /// Parse the frames `Backtrace` prints, newest call first:
 ///
 /// ```text
@@ -195,6 +210,52 @@ fn select_anyhow(mut frames: Vec<RawFrame>) -> Vec<RawFrame> {
         if is_sdk_frame(&frame.function)
             || is_anyhow_frame(&frame.function)
             || (!app && is_anyhow_machinery(&frame.function))
+        {
+            skip = Some(index);
+        } else if app {
+            break;
+        }
+    }
+    if let Some(last) = skip {
+        frames.drain(..=last);
+    }
+    frames.retain(|frame| !is_sdk_frame(&frame.function) && frame.function != "<unknown>");
+    frames.reverse();
+    if frames.len() > MAX_FRAMES {
+        let half = MAX_FRAMES / 2;
+        frames.drain(half..frames.len() - half);
+    }
+    frames
+}
+
+#[cfg(feature = "tracing")]
+fn is_tracing_frame(function: &str) -> bool {
+    let path = function
+        .trim_start_matches(['<', '&'])
+        .trim_start_matches("dyn ")
+        .trim_start_matches("mut ");
+    path.starts_with("tracing::")
+        || path.starts_with("tracing_core::")
+        || path.starts_with("tracing_subscriber::")
+}
+
+#[cfg(feature = "tracing")]
+fn is_tracing_machinery(function: &str) -> bool {
+    is_tracing_frame(function)
+        || function.contains("tracing::")
+        || function.contains("tracing_core::")
+        || function.contains("tracing_subscriber::")
+        || function.contains("cronitor::")
+}
+
+#[cfg(feature = "tracing")]
+fn select_tracing(mut frames: Vec<RawFrame>) -> Vec<RawFrame> {
+    let mut skip = None;
+    for (index, frame) in frames.iter().enumerate() {
+        let app = in_app(&frame.function, frame.file.as_deref());
+        if is_sdk_frame(&frame.function)
+            || is_tracing_frame(&frame.function)
+            || (!app && is_tracing_machinery(&frame.function))
         {
             skip = Some(index);
         } else if app {
