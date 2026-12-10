@@ -152,6 +152,18 @@ pub fn collect_envelopes<'a>(
     })
 }
 
+/// Like [`collect_envelopes`], for a host that takes `delay` to answer.
+pub fn collect_envelopes_slowly<'a>(
+    server: &'a MockServer,
+    path: &str,
+    delay: std::time::Duration,
+) -> httpmock::Mock<'a> {
+    server.mock(|when, then| {
+        when.method(POST).path(path).matches(record_envelope);
+        then.status(200).delay(delay);
+    })
+}
+
 /// The envelopes received so far that were sent with `ingest_key`.
 pub fn envelopes(ingest_key: &str) -> Vec<Envelope> {
     let needle = format!("sentry_key={ingest_key},");

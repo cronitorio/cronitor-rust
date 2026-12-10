@@ -24,6 +24,9 @@ old group stops receiving events and can be resolved.
   `Config::panic_hook()` getter). Chained before any previously installed panic hook,
   deduplicated with `Client::job` panic capture, and explicitly selectable or re-armable
   via `Client::install_panic_hook`.
+  The hook queues the event and returns. It waits for the event (up to 2 seconds) only
+  where the process is about to end: on the main thread and with `panic = "abort"`. A
+  panic inside `Client::job` is waited for by the job, after its `fail` ping.
 - Optional `anyhow` Cargo feature adding `Client::capture_anyhow` and
   `Monitor::capture_anyhow`, preserving `error.chain()` and using the error's own captured
   backtrace when available (e.g. with `RUST_LIB_BACKTRACE=1`).

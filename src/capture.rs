@@ -374,6 +374,20 @@ fn panic_message(panic: &PanicId, in_job: bool) -> String {
     }
 }
 
+/// Whether the panic hook waits, up to [`JOB_FLUSH_TIMEOUT`], for the event
+/// it queued to be sent.
+///
+/// It waits only where the process is about to end, so the event would be
+/// lost: in a build with `panic = "abort"`, and on the main thread, where a
+/// panic that nothing catches ends the process. Any other thread goes on
+/// after a caught panic (the worker of a server or of an async runtime),
+/// and holding it for a slow ingest host would hold its other work. Inside
+/// a job that captures its failure the job wrapper waits, after its `fail`
+/// ping (`job_waits`).
+fn hook_waits(thread_name: Option<&str>, job_waits: bool) -> bool {
+    cfg!(panic = "abort") || (thread_name == Some("main") && !job_waits)
+}
+
 /// What the one panic hook of this crate does for a panic on this thread.
 ///
 /// With a client for panics it sends the event, with the stack of the
@@ -415,8 +429,11 @@ fn on_panic(payload: &(dyn Any + Send)) {
         event.insert("exception".into(), json!({"values": values}));
         if client.submit(event_id, event, Some(stack)).is_some() {
             remember_captured(&message);
-            // What became of the event is for the next `Client::flush` to tell.
-            client.transport.wait_until_handled(JOB_FLUSH_TIMEOUT);
+            // The wait itself asks for the current thread too, to park it.
+            if hook_waits(thread::current().name(), job_wants_stack) {
+                // What became of the event is for the next `Client::flush` to tell.
+                client.transport.wait_until_handled(JOB_FLUSH_TIMEOUT);
+            }
             return;
         }
     }
@@ -424,6 +441,19 @@ fn on_panic(payload: &(dyn Any + Send)) {
         let recorded = (panic, Backtrace::force_capture());
         let _ = PANIC_STACK
             .try_with(|slot| slot.try_borrow_mut().map(|mut slot| *slot = Some(recorded)));
+    }
+}
+
+/// Wait up to `timeout` for the client of the panic hook to send what it
+/// has queued.
+fn wait_for_panic_event(timeout: Duration) {
+    let client = panic_client()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .client()
+        .cloned();
+    if let Some(client) = client {
+        client.transport.wait_until_handled(timeout);
     }
 }
 
@@ -646,6 +676,9 @@ impl Client {
         series: &str,
         env: Option<&str>,
     ) {
+        // The panic hook has sent the event of a panic already, on whichever
+        // client it sends with, and left the waiting to this method.
+        let sent_by_hook = matches!(failure, Failure::Panic(_)) && captured_in_job(text);
         let event_id = guarded(|| {
             if !self.transport.configured() || captured_in_job(text) || !self.transport.ready() {
                 return None;
@@ -686,6 +719,8 @@ impl Client {
         });
         if event_id.is_some() {
             self.transport.wait_until_handled(JOB_FLUSH_TIMEOUT);
+        } else if sent_by_hook {
+            wait_for_panic_event(JOB_FLUSH_TIMEOUT);
         }
     }
 
@@ -1391,6 +1426,19 @@ mod tests {
         assert!(recorded());
         drop(job);
         assert!(!recorded(), "the last job on the thread drops it");
+    }
+
+    #[test]
+    fn the_panic_hook_waits_only_where_the_process_is_about_to_end() {
+        // these tests are built to unwind
+        assert!(!cfg!(panic = "abort"));
+        assert!(hook_waits(Some("main"), false));
+        // a job that captures its failure waits itself, after the fail ping
+        assert!(!hook_waits(Some("main"), true));
+        for worker in [Some("tokio-runtime-worker"), Some("actix-rt"), None] {
+            assert!(!hook_waits(worker, false), "{worker:?}");
+            assert!(!hook_waits(worker, true), "{worker:?}");
+        }
     }
 
     #[test]
