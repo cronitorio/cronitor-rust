@@ -367,7 +367,9 @@ tracing_subscriber::registry()
 
 Keep the `ureq` target at `INFO` or higher in every logger: `ureq`, the SDK's HTTP client, logs each request at `DEBUG` with its URL, and a ping URL holds your API key. The Cronitor layer ignores those records, but your other layers (here `fmt`) would print them.
 
-By default, `ERROR` events become Cronitor events and `WARN`/`INFO` events become breadcrumbs on the active scope. Adjust thresholds with `.event_level(tracing_core::Level::WARN)` and `.breadcrumb_level(tracing_core::Level::DEBUG)`.
+By default, `ERROR` events become Cronitor events and `WARN`/`INFO` events become breadcrumbs on the active scope.
+
+With `send_default_pii` off (the default), e-mail, IPv4 and IPv6 addresses in the text of log records are replaced with `[Filtered]`: in breadcrumb messages, in the text fields of breadcrumbs, and in the message of an event made from a record (the `log` integration does the same). A breadcrumb field named like a credential (`api_token`, `password`, ...) is `[Filtered]`, and credentials in breadcrumb text are filtered with or without PII. Exception values and `extra` are not masked. Adjust thresholds with `.event_level(tracing_core::Level::WARN)` and `.breadcrumb_level(tracing_core::Level::DEBUG)`.
 
 - **Captured fields**: `logger` is set to the event target, the `message` field becomes `message.formatted`, other fields go into `extra` (preserving JSON numbers/booleans), and `extra["tracing.location"]` records `file:line`.
 - **Error fields**: When a field named `error` is recorded as `&dyn std::error::Error`, the event includes the full `source()` chain (oldest cause first, `mechanism = { type: "tracing", handled: true }`) and the caller's stack trace with `tracing`/`tracing-subscriber`/`cronitor` frames trimmed off the top, while keeping `message.formatted`.

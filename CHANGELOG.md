@@ -95,6 +95,11 @@ create the client with `Config::with_panic_hook(false)`.
 
 ### Changed
 
+- `tracing` and `log`: with `send_default_pii` off, e-mail and IP addresses in breadcrumb
+  messages, breadcrumb text fields and messages of events made from log records are
+  `[Filtered]`. Breadcrumb fields named like credentials are `[Filtered]`, and credentials
+  in breadcrumb field text are filtered.
+
 - HTTP request data (`tower`, `axum`, `actix`): with `send_default_pii` off, every query
   value is `[Filtered]` and only the names are sent. Header values that are URLs
   (`Referer`, ...) get the same query filter and lose their user info. `otp`, `pin` and

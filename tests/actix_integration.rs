@@ -131,7 +131,10 @@ fn actix_captures_5xx_ignores_4xx_and_captures_handler_panic_with_request() {
             .as_str()
             .unwrap()
             .ends_with("/orders/7/explode"));
-        assert_eq!(err_ev["request"]["query_string"], "token=[Filtered]&page=[Filtered]");
+        assert_eq!(
+            err_ev["request"]["query_string"],
+            "token=[Filtered]&page=[Filtered]"
+        );
         assert_eq!(err_ev["request"]["headers"]["authorization"], "[Filtered]");
         assert!(err_ev["request"]["headers"].get("cookie").is_none());
         assert!(err_ev["request"].get("env").is_none());

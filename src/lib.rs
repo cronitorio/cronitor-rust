@@ -53,6 +53,8 @@ mod http;
 mod ingest;
 mod job;
 mod monitor;
+#[cfg(any(feature = "tracing", feature = "log"))]
+mod pii;
 #[cfg(any(feature = "tower", feature = "actix"))]
 mod request;
 mod scope;

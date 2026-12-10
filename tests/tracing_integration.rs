@@ -334,3 +334,70 @@ fn loco_controller_error_after_a_caught_panic_is_only_a_breadcrumb() {
     let messages: Vec<_> = crumbs.iter().map(|c| c["message"].clone()).collect();
     assert_eq!(messages, [json!("server_panic"), json!("controller_error")]);
 }
+
+#[test]
+fn addresses_and_secrets_in_log_text_are_filtered_without_pii() {
+    let key = "30000000000000000000000000000006";
+    let pii_key = "30000000000000000000000000000007";
+    let server = MockServer::start();
+    common::collect_envelopes(&server, "/e", 200);
+    let client = client_for(&server, key);
+    let pii_client = Client::new(
+        Config::new()
+            .with_ingest_key(pii_key)
+            .with_ingest_url(server.base_url())
+            .with_send_default_pii(true),
+    );
+
+    for client in [&client, &pii_client] {
+        let subscriber =
+            tracing_subscriber::registry().with(cronitor::tracing::layer(client.clone()));
+        cronitor::with_scope(Scope::clear, || {
+            tracing::subscriber::with_default(subscriber, || {
+                tracing::info!(
+                    peer = "10.1.2.3",
+                    api_token = "tok-123",
+                    note = "Authorization: Bearer abc.def",
+                    count = 3,
+                    "login by jane@mail.example from 192.168.0.9 at 12:34:56"
+                );
+                tracing::error!("cannot reach fe80::1 for jane@mail.example");
+            });
+        });
+        assert!(client.flush(FLUSH));
+    }
+
+    let events = common::events(key);
+    assert_eq!(events.len(), 1);
+    let ev = &events[0];
+    assert_eq!(
+        ev["message"]["formatted"],
+        "cannot reach [Filtered] for [Filtered]"
+    );
+    let crumb = &ev["breadcrumbs"]["values"][0];
+    assert_eq!(
+        crumb["message"],
+        "login by [Filtered] from [Filtered] at 12:34:56"
+    );
+    assert_eq!(crumb["data"]["peer"], "[Filtered]");
+    assert_eq!(crumb["data"]["api_token"], "[Filtered]");
+    assert_eq!(crumb["data"]["note"], "Authorization: Bearer [Filtered]");
+    assert_eq!(crumb["data"]["count"], 3);
+
+    // with PII the addresses stay, the credentials do not
+    let events = common::events(pii_key);
+    assert_eq!(events.len(), 1);
+    let ev = &events[0];
+    assert_eq!(
+        ev["message"]["formatted"],
+        "cannot reach fe80::1 for jane@mail.example"
+    );
+    let crumb = &ev["breadcrumbs"]["values"][0];
+    assert_eq!(
+        crumb["message"],
+        "login by jane@mail.example from 192.168.0.9 at 12:34:56"
+    );
+    assert_eq!(crumb["data"]["peer"], "10.1.2.3");
+    assert_eq!(crumb["data"]["api_token"], "[Filtered]");
+    assert_eq!(crumb["data"]["note"], "Authorization: Bearer [Filtered]");
+}

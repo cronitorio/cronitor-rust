@@ -17,6 +17,7 @@ use tracing_subscriber::Layer;
 use crate::capture::{
     debug_type_name, exception_value, Mechanism, MAX_CHAINED_ERRORS, MAX_MESSAGE_LENGTH,
 };
+use crate::pii::{log_field, log_text};
 use crate::scope::{add_breadcrumb, Breadcrumb};
 use crate::util::{
     debug_text_bounded, display_text_bounded, in_sdk, is_sdk_target, truncate_bytes_with_ellipsis,
@@ -98,7 +99,7 @@ where
             } else if level <= self.breadcrumb_level
                 || (level <= self.event_level && breadcrumb_only)
             {
-                record_breadcrumb(event, target);
+                record_breadcrumb(event, target, self.client.config.send_default_pii());
             }
         });
     }
@@ -112,7 +113,10 @@ impl CronitorLayer {
         let mut visitor = FieldVisitor::new(true);
         event.record(&mut visitor);
 
-        let message = visitor.take_message();
+        let send_default_pii = self.client.config.send_default_pii();
+        let message = visitor
+            .take_message()
+            .map(|message| log_text(message, send_default_pii));
         let mut extra = visitor.fields;
         let (file, line) = match &origin.target {
             Some(_) => (origin.file.as_deref(), origin.line),
@@ -163,16 +167,17 @@ impl CronitorLayer {
     }
 }
 
-fn record_breadcrumb(event: &Event<'_>, target: &str) {
+fn record_breadcrumb(event: &Event<'_>, target: &str, send_default_pii: bool) {
     let meta = event.metadata();
     let mut visitor = FieldVisitor::new(false);
     event.record(&mut visitor);
 
     let message = visitor.take_message().unwrap_or_default();
-    let mut crumb = Breadcrumb::new(message)
+    let mut crumb = Breadcrumb::new(log_text(message, send_default_pii))
         .category(target)
         .level(map_level(*meta.level()));
     for (key, value) in visitor.fields {
+        let value = log_field(&key, value, send_default_pii);
         crumb = crumb.data(key, value);
     }
     add_breadcrumb(crumb);
