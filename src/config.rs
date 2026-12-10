@@ -1,6 +1,9 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use serde_json::{Map, Value};
+
+use crate::before_send::{BeforeSend, EventHint};
 use crate::util::Secret;
 
 /// Default timeout for Monitor API calls, in seconds.
@@ -49,6 +52,7 @@ pub struct Config {
     panic_hook: bool,
     in_app_include: Vec<String>,
     in_app_exclude: Vec<String>,
+    before_send: Option<BeforeSend>,
 }
 
 impl Default for Config {
@@ -75,6 +79,7 @@ impl Config {
             panic_hook: true,
             in_app_include: Vec::new(),
             in_app_exclude: Vec::new(),
+            before_send: None,
         }
     }
 
@@ -106,6 +111,7 @@ impl Config {
             panic_hook: true,
             in_app_include: Vec::new(),
             in_app_exclude: Vec::new(),
+            before_send: None,
         }
     }
 
@@ -187,6 +193,41 @@ impl Config {
     /// nor changes the client used by an already installed hook.
     pub fn with_panic_hook(mut self, panic_hook: bool) -> Self {
         self.panic_hook = panic_hook;
+        self
+    }
+
+    /// Call `hook` with every event before it is sent, and send what it
+    /// returns: the event, changed or not, or `None` to drop it.
+    ///
+    /// The hook gets every error and message event of the client once:
+    /// events of `capture_error`, `capture_anyhow`, `capture_message`,
+    /// panics, failed jobs and log records. It is not called for telemetry
+    /// pings. The event is the JSON object Cronitor receives, after the
+    /// SDK's own filters and with its stack frames, before it is trimmed to
+    /// its size limit. The hook cannot change the `event_id`.
+    ///
+    /// The hook runs on the client's background sending thread, not on the
+    /// thread that captured the event. It fails closed: when it panics, the
+    /// event is dropped, a warning is logged, and [`crate::Client::flush`]
+    /// counts the event as not delivered. A panic in the hook never reaches
+    /// the application.
+    ///
+    /// ```
+    /// use cronitor::Config;
+    /// use serde_json::Value;
+    ///
+    /// let config = Config::new().with_before_send(|mut event, _hint| {
+    ///     if let Some(Value::Object(extra)) = event.get_mut("extra") {
+    ///         extra.remove("customer_note");
+    ///     }
+    ///     Some(event)
+    /// });
+    /// ```
+    pub fn with_before_send<F>(mut self, hook: F) -> Self
+    where
+        F: Fn(Map<String, Value>, &EventHint) -> Option<Map<String, Value>> + Send + Sync + 'static,
+    {
+        self.before_send = Some(BeforeSend::new(hook));
         self
     }
 
@@ -291,6 +332,11 @@ impl Config {
     /// Whether [`crate::Client::new`] installs the process-wide panic hook.
     pub fn panic_hook(&self) -> bool {
         self.panic_hook
+    }
+
+    /// The hook set with [`Config::with_before_send`].
+    pub(crate) fn before_send(&self) -> Option<&BeforeSend> {
+        self.before_send.as_ref()
     }
 
     /// The module path prefixes set with [`Config::with_in_app_include`].

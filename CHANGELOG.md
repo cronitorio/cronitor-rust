@@ -13,6 +13,9 @@ old group stops receiving events and can be resolved.
 
 ### Added
 
+- `Config::with_before_send`: a hook that gets every error and message event (with an
+  `EventHint` that names its `EventKind`) before it is sent and returns it, changed, or
+  `None` to drop it. A hook that panics drops the event with a warning.
 - Scopes for attaching contextual data to captured events: `Scope`, `User`, `Breadcrumb`,
   `configure_scope`, `with_scope`, `add_breadcrumb`, and `ScopeFutureExt::bind_scope`
   (`ScopeBound`) for isolating async tasks across polls without requiring a specific async

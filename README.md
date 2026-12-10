@@ -206,6 +206,20 @@ For file names and line numbers in a release build, set `debug = "line-tables-on
 
 Before an event leaves the machine, three shapes of credentials in the text of errors, messages, panics and breadcrumb messages are replaced with `[Filtered]`: the token after `Bearer` or `Basic`, the user and password of a URL (`postgres://app:hunter2@db`), and the value of `name=value` or `name: value` when the name is that of a credential (`token`, `password`, `api_key`, `secret`, `authorization`, `otp`, `pin`, `ssn` and similar). E-mail addresses and other personal data in that text are sent as written. `extra`, tags and the user are sent as you set them.
 
+To change or drop events yourself, set a `before_send` hook. It gets every error and message event of the client (captures, panics, failed jobs, log records) once, as the JSON object Cronitor receives, with its stack frames and after the filters above. It returns the event, changed or not, or `None` to drop it. It is not called for telemetry pings. The hook runs on the client's background thread. If it panics, the event is dropped and a warning is logged; the panic never reaches your application.
+
+```rust
+use cronitor::{Client, Config};
+use serde_json::Value;
+
+let client = Client::new(Config::from_env().with_before_send(|mut event, _hint| {
+    if let Some(Value::Object(extra)) = event.get_mut("extra") {
+        extra.remove("customer_note");
+    }
+    Some(event)
+}));
+```
+
 Queued events are sent by a background thread that does not outlive the process. Call `client.flush(Duration::from_secs(2))` before the process exits, for example at the end of `main` or of a serverless handler. It returns `true` when every event queued since the last `flush` was sent in time and accepted by Cronitor, and `false` when the timeout passed first or an event was lost (rate limited, rejected, not delivered, or dropped because the queue was full).
 
 #### Capturing `anyhow` errors

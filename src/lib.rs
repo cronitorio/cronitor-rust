@@ -42,6 +42,7 @@
 #![warn(missing_docs)]
 
 mod api;
+mod before_send;
 mod capture;
 mod client;
 mod config;
@@ -60,6 +61,7 @@ mod util;
 mod yaml_config;
 
 pub use api::{ListOptions, PutOptions};
+pub use before_send::{EventHint, EventKind};
 pub use capture::{CaptureOptions, Level};
 pub use client::{Client, DEFAULT_MONITOR_API_URL, DEFAULT_PING_BASE_URL};
 pub use config::{Config, DEFAULT_INGEST_TIMEOUT, DEFAULT_INGEST_URL, DEFAULT_TIMEOUT};

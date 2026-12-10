@@ -17,6 +17,7 @@ use flate2::write::GzEncoder;
 use flate2::Compression;
 use serde_json::{json, Map, Value};
 
+use crate::before_send::{BeforeSend, EventHint, EventKind};
 use crate::http::{describe_transport, USER_AGENT};
 use crate::stack::Recorded;
 use crate::util::Secret;
@@ -488,6 +489,8 @@ enum Item {
         stack: Option<Recorded>,
         /// What the event counts in [`MAX_QUEUE_BYTES`].
         size: usize,
+        /// For the `before_send` hook.
+        kind: EventKind,
     },
     /// Answer when every item queued before this one has been handled:
     /// `true` when no event was lost. With `report` the count of lost
@@ -507,6 +510,7 @@ pub(crate) struct Transport {
     configured: bool,
     credentials: Option<Credentials>,
     timeout: Duration,
+    before_send: Option<BeforeSend>,
     queue: OnceLock<Option<SyncSender<Item>>>,
     dropped: Arc<AtomicU64>,
     /// Events that Cronitor did not accept since the last [`Transport::flush`].
@@ -524,6 +528,7 @@ impl Transport {
             configured: !ingest_key.trim().is_empty(),
             credentials: Credentials::new(ingest_key, config.ingest_url()),
             timeout: config.ingest_timeout(),
+            before_send: config.before_send().cloned(),
             queue: OnceLock::new(),
             dropped: Arc::new(AtomicU64::new(0)),
             lost: Arc::new(AtomicU64::new(0)),
@@ -572,6 +577,7 @@ impl Transport {
         event_id: &str,
         event: Value,
         stack: Option<Recorded>,
+        kind: EventKind,
     ) -> bool {
         if !self.ready() {
             return false;
@@ -591,6 +597,7 @@ impl Transport {
             event,
             stack,
             size,
+            kind,
         };
         match queue.try_send(item) {
             Ok(()) => true,
@@ -663,7 +670,8 @@ impl Transport {
                     self.lost.clone(),
                     self.queued_bytes.clone(),
                 );
-                let worker = Worker::new(credentials, self.timeout, counters);
+                let worker = Worker::new(credentials, self.timeout, counters)
+                    .with_before_send(self.before_send.clone());
                 thread::Builder::new()
                     .name("cronitor-ingest".to_string())
                     .spawn(move || worker.run(receiver))
@@ -687,6 +695,7 @@ struct Worker {
     dropped: Arc<AtomicU64>,
     lost: Arc<AtomicU64>,
     queued_bytes: Arc<AtomicUsize>,
+    before_send: Option<BeforeSend>,
     rate_limited_until: Option<Instant>,
     reported_rate_limit: bool,
     reported_rejected_key: bool,
@@ -709,10 +718,33 @@ impl Worker {
             dropped,
             lost,
             queued_bytes,
+            before_send: None,
             rate_limited_until: None,
             reported_rate_limit: false,
             reported_rejected_key: false,
             reported_send_failure: false,
+        }
+    }
+
+    fn with_before_send(mut self, before_send: Option<BeforeSend>) -> Self {
+        self.before_send = before_send;
+        self
+    }
+
+    /// The event that the `before_send` hook returns, if there is a hook.
+    /// `None` when the hook dropped the event; a hook that panics drops it
+    /// too, and the event counts as lost.
+    fn before_send(&self, event: Value, kind: EventKind) -> Option<Value> {
+        let Some(hook) = &self.before_send else {
+            return Some(event);
+        };
+        match hook.apply(event, &EventHint::new(kind)) {
+            Ok(event) => event,
+            Err(()) => {
+                self.lost.fetch_add(1, Ordering::Relaxed);
+                log::warn!("Cronitor before_send panicked, the event was dropped.");
+                None
+            }
         }
     }
 
@@ -724,12 +756,18 @@ impl Worker {
                     event,
                     stack,
                     size,
+                    kind,
                 } => {
                     self.queued_bytes.fetch_sub(size, Ordering::Relaxed);
                     // a panic that is caught here is not one for the panic hook
                     let accepted = crate::util::with_sdk_formatting(|| {
                         panic::catch_unwind(AssertUnwindSafe(|| {
-                            let payload = event_bytes(with_stack(event, stack));
+                            let event = with_stack(event, stack);
+                            // dropped by the hook: not sent, and not lost
+                            let Some(event) = self.before_send(event, kind) else {
+                                return true;
+                            };
+                            let payload = event_bytes(event);
                             payload.is_some_and(|payload| self.deliver(&event_id, &payload))
                         }))
                     });

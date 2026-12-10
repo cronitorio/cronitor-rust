@@ -19,6 +19,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Map, Value};
 
+use crate::before_send::EventKind;
 use crate::ingest::{format_timestamp, sdk_info, TRIMMED};
 use crate::scope::{Breadcrumb, Scope, User};
 use crate::scrub::scrubbed;
@@ -431,7 +432,10 @@ fn on_panic(payload: &(dyn Any + Send)) {
         let (event_id, mut event) =
             client.base_event(CaptureOptions::new(), Level::Fatal, None, false);
         event.insert("exception".into(), json!({"values": values}));
-        if client.submit(event_id, event, Some(stack)).is_some() {
+        if client
+            .submit(event_id, event, Some(stack), EventKind::Panic)
+            .is_some()
+        {
             remember_captured(&message);
             // The wait itself asks for the current thread too, to park it.
             if hook_waits(thread::current().name(), job_wants_stack) {
@@ -660,7 +664,7 @@ impl Client {
         values.reverse();
         let (event_id, mut event) = self.base_event(options, Level::Error, bound, true);
         event.insert("exception".into(), json!({"values": values}));
-        let event_id = self.submit(event_id, event, Some(stack))?;
+        let event_id = self.submit(event_id, event, Some(stack), EventKind::Error)?;
         remember_captured(&text);
         Some(event_id)
     }
@@ -717,7 +721,7 @@ impl Client {
             let (event_id, mut event) =
                 self.base_event(options, level, Some((monitor, env)), false);
             event.insert("exception".into(), json!({"values": values}));
-            let event_id = self.submit(event_id, event, Some(stack))?;
+            let event_id = self.submit(event_id, event, Some(stack), EventKind::JobFailure)?;
             remember_captured(text);
             Some(event_id)
         });
@@ -772,7 +776,7 @@ impl Client {
             "message".into(),
             json!({"formatted": scrubbed(message, SCRUB_LIMIT, MAX_MESSAGE_LENGTH)}),
         );
-        self.submit(event_id, event, None)
+        self.submit(event_id, event, None, EventKind::Message)
     }
 
     /// Queue an event. `stack` is the stack of its newest exception, for
@@ -782,9 +786,10 @@ impl Client {
         event_id: String,
         event: Map<String, Value>,
         stack: Option<Recorded>,
+        kind: EventKind,
     ) -> Option<String> {
         self.transport
-            .submit_event(&event_id, Value::Object(event), stack)
+            .submit_event(&event_id, Value::Object(event), stack, kind)
             .then_some(event_id)
     }
 
@@ -964,7 +969,7 @@ impl Client {
         values.reverse();
         let (event_id, mut event) = self.base_event(options, Level::Error, bound, true);
         event.insert("exception".into(), json!({"values": values}));
-        let event_id = self.submit(event_id, event, Some(stack))?;
+        let event_id = self.submit(event_id, event, Some(stack), EventKind::Error)?;
         remember_captured(&text);
         Some(event_id)
     }
