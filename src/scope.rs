@@ -16,11 +16,12 @@ use std::time::SystemTime;
 use pin_project_lite::pin_project;
 use serde_json::{json, Map, Value};
 
-use crate::capture::{json_safe, Level, MAX_FIELD_LENGTH, MAX_MESSAGE_LENGTH};
+use crate::capture::{json_safe, Level, MAX_FIELD_LENGTH, MAX_MESSAGE_LENGTH, SCRUB_LIMIT};
 use crate::ingest::format_timestamp;
+use crate::scrub::scrubbed;
 use crate::util::truncate;
 
-const MAX_BREADCRUMBS: usize = 100;
+const MAX_BREADCRUMBS: usize = 50;
 
 static BASE_SCOPE: OnceLock<Mutex<Scope>> = OnceLock::new();
 
@@ -177,7 +178,7 @@ impl Breadcrumb {
         map.insert("type".into(), json!(truncate(&self.kind, MAX_FIELD_LENGTH)));
         map.insert(
             "message".into(),
-            json!(truncate(&self.message, MAX_MESSAGE_LENGTH)),
+            json!(scrubbed(&self.message, SCRUB_LIMIT, MAX_MESSAGE_LENGTH)),
         );
         if let Some(category) = &self.category {
             map.insert(
@@ -324,7 +325,7 @@ impl Scope {
         self.contexts.insert(name, value);
     }
 
-    /// Append a breadcrumb, keeping at most the newest 100.
+    /// Append a breadcrumb, keeping at most the newest 50, as many as Cronitor stores.
     pub fn add_breadcrumb(&mut self, breadcrumb: Breadcrumb) {
         if let Some(ops) = &mut self.ops {
             ops.push((next_op_seq(), ScopeOp::AddBreadcrumb(breadcrumb.clone())));

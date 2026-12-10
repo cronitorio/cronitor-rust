@@ -3,14 +3,29 @@ name = "cronitor-sdk"
 version = "3.1.0"
 edition = "2021"
 rust-version = "1.75"
-description = "Official Rust SDK for Cronitor: job monitoring, telemetry pings and monitor configuration"
+description = "Official Rust SDK for Cronitor: job monitoring, error tracking, telemetry pings and monitor configuration"
 license = "MIT"
 repository = "https://github.com/cronitorio/cronitor-rust"
 homepage = "https://cronitor.io"
 documentation = "https://docs.rs/cronitor-sdk"
 readme = "README.md"
-keywords = ["cronitor", "monitoring", "cron", "heartbeat", "telemetry"]
+keywords = ["cronitor", "monitoring", "cron", "heartbeat", "error-tracking"]
 categories = ["development-tools", "web-programming::http-client"]
+# What is published. The tests are in it because the unit tests read
+# tests/fixtures. CI and cargo configuration are not.
+include = [
+    "/src/**",
+    "/tests/**",
+    "/Cargo.toml",
+    "/Cargo.lock",
+    "/README.md",
+    "/CHANGELOG.md",
+    "/LICENSE",
+]
+
+[package.metadata.docs.rs]
+# document the optional integrations too
+all-features = true
 
 [lib]
 name = "cronitor"

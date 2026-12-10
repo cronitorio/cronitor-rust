@@ -70,8 +70,22 @@ impl Drop for CreateClientOnDrop {
     }
 }
 
+/// The panic hook waits for its event only where the process is about to
+/// end: on the main thread. This test reads the events right after each
+/// panic, so it runs on a thread with the name of the main thread.
+/// `tests/panic_hook_wait.rs` has the other threads.
 #[test]
 fn global_panic_hook_default_install_precedence_opt_out_and_dedupe() {
+    let main = std::thread::Builder::new()
+        .name("main".to_string())
+        .spawn(default_install_precedence_opt_out_and_dedupe)
+        .unwrap();
+    if let Err(panic) = main.join() {
+        panic::resume_unwind(panic);
+    }
+}
+
+fn default_install_precedence_opt_out_and_dedupe() {
     static PREVIOUS_HITS: AtomicUsize = AtomicUsize::new(0);
     let previous = panic::take_hook();
     panic::set_hook(Box::new(move |info| {
@@ -266,6 +280,7 @@ fn global_panic_hook_default_install_precedence_opt_out_and_dedupe() {
         let _ = Client::new(client2_cfg.clone());
     }
     let small_stack_default = std::thread::Builder::new()
+        .name("main".to_string())
         .stack_size(256 * 1024)
         .spawn(|| panic::catch_unwind(|| panic!("bounded-default-clients")).is_err())
         .unwrap()

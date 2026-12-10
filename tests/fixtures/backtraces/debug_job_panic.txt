@@ -1,0 +1,102 @@
+   0: cronitor::capture::record_panic_stack
+             at /home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f/cronitor-sdk-3.0.0/src/capture.rs:238:21
+   1: cronitor::capture::install_panic_hook::{closure#0}::{closure#0}
+             at /home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f/cronitor-sdk-3.0.0/src/capture.rs:224:13
+   2: <alloc::boxed::Box<dyn for<'a, 'b> core::ops::function::Fn<(&'a std::panic::PanicHookInfo<'b>,), Output = ()> + core::marker::Sync + core::marker::Send> as core::ops::function::Fn<(&std::panic::PanicHookInfo,)>>::call
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/alloc/src/boxed.rs:2289:9
+   3: std::panicking::panic_with_hook
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:833:13
+   4: std::panicking::panic_handler::{closure#0}
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:698:13
+   5: std::sys::backtrace::__rust_end_short_backtrace::<std::panicking::panic_handler::{closure#0}, !>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/sys/backtrace.rs:182:18
+   6: __rustc::rust_begin_unwind
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:689:5
+   7: core::panicking::panic_fmt
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/panicking.rs:80:14
+   8: core::panicking::panic_bounds_check
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/panicking.rs:271:5
+   9: <usize as core::slice::index::SliceIndex<[u32]>>::index
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/slice/index.rs:272:10
+  10: <[u32] as core::ops::index::Index<usize>>::index
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/slice/index.rs:19:15
+  11: <alloc::vec::Vec<u32> as core::ops::index::Index<usize>>::index
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/alloc/src/vec/mod.rs:3864:9
+  12: <probeapp::jobs::Worker as probeapp::jobs::Task>::step
+             at ./src/jobs.rs:20:18
+  13: <probeapp::jobs::Worker>::run::{closure#0}
+             at ./src/jobs.rs:13:50
+  14: core::iter::adapters::map::map_fold::<usize, u32, u32, <probeapp::jobs::Worker>::run::{closure#0}, <u32 as core::iter::traits::accum::Sum>::sum<core::iter::adapters::map::Map<core::ops::range::Range<usize>, <probeapp::jobs::Worker>::run::{closure#0}>>::{closure#0}>::{closure#0}
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/iter/adapters/map.rs:88:28
+  15: <core::ops::range::Range<usize> as core::iter::traits::iterator::Iterator>::fold::<u32, core::iter::adapters::map::map_fold<usize, u32, u32, <probeapp::jobs::Worker>::run::{closure#0}, <u32 as core::iter::traits::accum::Sum>::sum<core::iter::adapters::map::Map<core::ops::range::Range<usize>, <probeapp::jobs::Worker>::run::{closure#0}>>::{closure#0}>::{closure#0}>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/iter/traits/iterator.rs:2671:21
+  16: <core::iter::adapters::map::Map<core::ops::range::Range<usize>, <probeapp::jobs::Worker>::run::{closure#0}> as core::iter::traits::iterator::Iterator>::fold::<u32, <u32 as core::iter::traits::accum::Sum>::sum<core::iter::adapters::map::Map<core::ops::range::Range<usize>, <probeapp::jobs::Worker>::run::{closure#0}>>::{closure#0}>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/iter/adapters/map.rs:128:19
+  17: <u32 as core::iter::traits::accum::Sum>::sum::<core::iter::adapters::map::Map<core::ops::range::Range<usize>, <probeapp::jobs::Worker>::run::{closure#0}>>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/iter/traits/accum.rs:52:22
+  18: <core::iter::adapters::map::Map<core::ops::range::Range<usize>, <probeapp::jobs::Worker>::run::{closure#0}> as core::iter::traits::iterator::Iterator>::sum::<u32>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/iter/traits/iterator.rs:3674:9
+  19: <probeapp::jobs::Worker>::run
+             at ./src/jobs.rs:13:63
+  20: probeapp::main::{closure#1}::{closure#0}
+             at ./src/main.rs:29:74
+  21: <core::panic::unwind_safe::AssertUnwindSafe<probeapp::main::{closure#1}::{closure#0}> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/panic/unwind_safe.rs:275:9
+  22: std::panicking::catch_unwind::do_call::<core::panic::unwind_safe::AssertUnwindSafe<probeapp::main::{closure#1}::{closure#0}>, core::result::Result<u32, alloc::string::String>>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:581:40
+  23: __rust_try
+  24: std::panicking::catch_unwind::<core::result::Result<u32, alloc::string::String>, core::panic::unwind_safe::AssertUnwindSafe<probeapp::main::{closure#1}::{closure#0}>>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:544:19
+  25: std::panic::catch_unwind::<core::panic::unwind_safe::AssertUnwindSafe<probeapp::main::{closure#1}::{closure#0}>, core::result::Result<u32, alloc::string::String>>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panic.rs:359:14
+  26: <cronitor::client::Client>::job_with::<u32, alloc::string::String, probeapp::main::{closure#1}::{closure#0}>
+             at /home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f/cronitor-sdk-3.0.0/src/job.rs:129:23
+  27: <cronitor::client::Client>::job::<u32, alloc::string::String, probeapp::main::{closure#1}::{closure#0}, &str>
+             at /home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f/cronitor-sdk-3.0.0/src/job.rs:102:14
+  28: probeapp::main::{closure#1}
+             at ./src/main.rs:29:24
+  29: <probeapp::main::{closure#1} as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+  30: <core::panic::unwind_safe::AssertUnwindSafe<probeapp::main::{closure#1}> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/panic/unwind_safe.rs:275:9
+  31: std::panicking::catch_unwind::do_call::<core::panic::unwind_safe::AssertUnwindSafe<probeapp::main::{closure#1}>, core::result::Result<u32, alloc::string::String>>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:581:40
+  32: __rust_try
+  33: std::panicking::catch_unwind::<core::result::Result<u32, alloc::string::String>, core::panic::unwind_safe::AssertUnwindSafe<probeapp::main::{closure#1}>>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:544:19
+  34: std::panic::catch_unwind::<core::panic::unwind_safe::AssertUnwindSafe<probeapp::main::{closure#1}>, core::result::Result<u32, alloc::string::String>>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panic.rs:359:14
+  35: probeapp::main
+             at ./src/main.rs:28:21
+  36: <fn() as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+  37: std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/sys/backtrace.rs:166:18
+  38: std::rt::lang_start::<()>::{closure#0}
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/rt.rs:206:18
+  39: <&dyn core::ops::function::Fn<(), Output = i32> + core::marker::Sync + core::panic::unwind_safe::RefUnwindSafe as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:287:21
+  40: std::panicking::catch_unwind::do_call::<&dyn core::ops::function::Fn<(), Output = i32> + core::marker::Sync + core::panic::unwind_safe::RefUnwindSafe, i32>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:581:40
+  41: std::panicking::catch_unwind::<i32, &dyn core::ops::function::Fn<(), Output = i32> + core::marker::Sync + core::panic::unwind_safe::RefUnwindSafe>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:544:19
+  42: std::panic::catch_unwind::<&dyn core::ops::function::Fn<(), Output = i32> + core::marker::Sync + core::panic::unwind_safe::RefUnwindSafe, i32>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panic.rs:359:14
+  43: std::rt::lang_start_internal::{closure#0}
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/rt.rs:175:24
+  44: std::panicking::catch_unwind::do_call::<std::rt::lang_start_internal::{closure#0}, isize>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:581:40
+  45: std::panicking::catch_unwind::<isize, std::rt::lang_start_internal::{closure#0}>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:544:19
+  46: std::panic::catch_unwind::<std::rt::lang_start_internal::{closure#0}, isize>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panic.rs:359:14
+  47: std::rt::lang_start_internal
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/rt.rs:171:5
+  48: std::rt::lang_start::<()>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/rt.rs:205:5
+  49: main
+  50: __libc_start_call_main
+             at ./csu/../sysdeps/nptl/libc_start_call_main.h:58:16
+  51: __libc_start_main_impl
+             at ./csu/../csu/libc-start.c:360:3
+  52: _start

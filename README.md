@@ -30,7 +30,9 @@ cronitor-sdk = "3"
 
 The package is published as `cronitor-sdk` but the library is named `cronitor`, so import it as `use cronitor::...`.
 
-The crate requires Rust 1.75 or later. The API is blocking; from an async runtime call it through `tokio::task::spawn_blocking` (or your runtime's equivalent):
+The crate requires Rust 1.75 or later. That is tested with the dependency versions in this repository's `Cargo.lock`. Cargo 1.75 does not look at the compiler version when it picks dependency versions, so a new project on an old compiler can get dependencies that need a newer one (on 1.75, `icu_collections` 2.x fails to build: it needs the 2024 edition). If a dependency fails for that reason, pin it to the version in this repository's `Cargo.lock` with `cargo update -p <crate> --precise <version>`.
+
+The API is blocking; from an async runtime call it through `tokio::task::spawn_blocking` (or your runtime's equivalent):
 
 ```rust
 let client = cronitor::Client::from_env();
@@ -51,6 +53,8 @@ If your application enables `rustls`'s `ring` feature and calls `rustls::ClientC
 
 `Client::job` is a lightweight way to monitor any background task regardless of how it is executed. It sends telemetry events before calling your closure and after it returns. If your closure returns an `Err` (or panics) a `fail` event is sent, and the result (or panic) is passed back to you unchanged.
 
+A process that ends without unwinding sends no `fail` event: a binary built with `panic = "abort"`, a panic during another panic, `std::process::abort`, `std::process::exit` inside the closure, or a signal that kills the process. Cronitor then has a `run` event with no end for that job.
+
 ```rust
 use cronitor::{Client, Config};
 
@@ -65,7 +69,7 @@ let sent: Result<usize, std::io::Error> = client.job("send-invoices", || {
 });
 ```
 
-The closure's `Ok` value is sent as the `complete` message (via its `Debug` form) and the `Err` value's `Display` form as the `fail` message. Use `JobOptions::log_output(false)` to keep the return value out of the message.
+The closure's `Ok` value is sent as the `complete` message (via its `Debug` form) and the `Err` value's `Display` form as the `fail` message. Use `JobOptions::log_output(false)` to keep the return value out of the message. Credentials in a ping message (the job's or one you set with `PingOptions::message`) are replaced with `[Filtered]` before the ping is sent, as in error events: `Bearer` and `Basic` tokens, URL user info, and `name=value` with the name of a credential. Other text, such as e-mail addresses, is sent as written.
 
 #### You can provide monitor attributes that will be synced when your app starts
 
@@ -176,9 +180,47 @@ monitor.capture_message("Import finished with warnings", CaptureOptions::new().l
 
 `capture_error` takes any `std::error::Error` (pass a boxed or `anyhow` error as `&*err`). Both methods return the event id, or `None` if nothing was queued (for example when no ingest key is configured). The level defaults to `Error` for errors and `Info` for messages. Events include the error's `source()` chain (at most 10, oldest cause first), stack frames with five lines of source context when the source file is readable, default `os`/`device`/`runtime` contexts, the hostname, release, and environment. Rust errors carry no stack trace, so the frames are those of the code that called `capture_error`. Local variables are not captured because Rust stack frames carry no runtime variable information (reading them is not possible without unsafe DWARF unwinding). `fingerprint` takes a list of strings for custom grouping (a one-element array for a single string); omit it to use Cronitor's default grouping.
 
-Stack frames need debug information: build with `debug = true` or `debug = "line-tables-only"` in your release profile to get file names and line numbers.
+Cronitor groups an error by the frames that belong to your application ("in-app" frames) and shows the newest of them as the place of the error. A frame is in-app unless its source file belongs to the Rust toolchain, the cargo registry or a git dependency, or its crate is the standard library or a common runtime or framework crate (`tokio`, `futures`, `hyper`, `tower`, `axum`, `actix`, `rayon`, `serde`, `tracing` and their families, among others). To change that for a crate or a module, list module path prefixes:
 
-Queued events are sent by a background thread that does not outlive the process. Call `client.flush(Duration::from_secs(2))` before the process exits, for example at the end of `main` or of a serverless handler. It returns `true` when every queued event was sent in time.
+```rust
+use cronitor::{Client, Config};
+
+let config = Config::from_env()
+    .with_in_app_include(["mylib"])                       // a dependency that is your own code
+    .with_in_app_exclude(["sqlx", "myapp::generated"]);   // not yours, or not interesting
+let client = Client::new(config);
+```
+
+A build with `debug = "line-tables-only"` names functions without their module path. There an entry for a whole crate (`"mylib"`) still includes the crate when it comes from the cargo registry or from git, because its files are in a directory of that name; an entry for a module (`"myapp::generated"`) matches nothing.
+
+What a stack frame has depends on the build profile:
+
+| build | frames have | in-app is decided by |
+|-------|-------------|----------------------|
+| `debug = true` (the `dev` profile) | function with its module, file, line, source lines | file, then crate |
+| release with `debug = "line-tables-only"` | function without its module, file, line, source lines | file |
+| release without debug information | function with its module; inlined functions are missing | crate |
+| `strip = true` | nothing | no stack is sent: the error is grouped by its type and message |
+
+For file names and line numbers in a release build, set `debug = "line-tables-only"` (or `debug = true`) in your release profile. The same error is in a different group for each of these builds, because the frames differ.
+
+Before an event leaves the machine, three shapes of credentials in the text of errors, messages, panics and breadcrumb messages are replaced with `[Filtered]`: the token after `Bearer` or `Basic`, the user and password of a URL (`postgres://app:hunter2@db`), and the value of `name=value` or `name: value` when the name is that of a credential (`token`, `password`, `api_key`, `secret`, `authorization`, `otp`, `pin`, `ssn` and similar). E-mail addresses and other personal data in that text are sent as written. `extra`, tags and the user are sent as you set them.
+
+To change or drop events yourself, set a `before_send` hook. It gets every error and message event of the client (captures, panics, failed jobs, log records) once, as the JSON object Cronitor receives, with its stack frames and after the filters above. It returns the event, changed or not, or `None` to drop it. It is not called for telemetry pings. The hook runs on the client's background thread. If it panics, the event is dropped and a warning is logged; the panic never reaches your application.
+
+```rust
+use cronitor::{Client, Config};
+use serde_json::Value;
+
+let client = Client::new(Config::from_env().with_before_send(|mut event, _hint| {
+    if let Some(Value::Object(extra)) = event.get_mut("extra") {
+        extra.remove("customer_note");
+    }
+    Some(event)
+}));
+```
+
+Queued events are sent by a background thread that does not outlive the process. Call `client.flush(Duration::from_secs(2))` before the process exits, for example at the end of `main` or of a serverless handler. It returns `true` when every event queued since the last `flush` was sent in time and accepted by Cronitor, and `false` when the timeout passed first or an event was lost (rate limited, rejected, not delivered, or dropped because the queue was full).
 
 #### Capturing `anyhow` errors
 
@@ -234,7 +276,7 @@ with_scope(
 );
 ```
 
-Every event includes default `contexts.os`, `contexts.device`, and `contexts.runtime` entries; setting a scope context with the same name overrides the default. Breadcrumbs keep the newest 100 entries in oldest-first order.
+Every event includes default `contexts.os`, `contexts.device`, and `contexts.runtime` entries; setting a scope context with the same name overrides the default. Breadcrumbs keep the newest 50 entries (as many as Cronitor stores) in oldest-first order.
 
 For async tasks, bind a `Scope` to a future with `ScopeFutureExt::bind_scope`. The bound scope is active on the polling thread for each poll, restored afterwards (including on panic), and preserves mutations made by the task across polls:
 
@@ -254,15 +296,29 @@ tokio::spawn(
 );
 ```
 
+A scope does not follow work that leaves the current thread or future by itself. Code in `tokio::spawn` without `bind_scope`, `tokio::task::spawn_blocking`, actix-web's `web::block`, or a `std::thread` sees the **process-wide** scope, and what it sets there (a user, tags, breadcrumbs) appears on every later event of the process, including those of other requests. Carry the scope over:
+
+```rust
+use cronitor::{with_scope, Scope};
+
+let scope = Scope::current();
+tokio::task::spawn_blocking(move || {
+    with_scope(|current| *current = scope, || {
+        // captures, breadcrumbs and `configure_scope` here use the copy
+        do_blocking_work()
+    })
+});
+```
+
 #### Global panic capture
 
-Creating a client with `Client::new` (including `Client::from_env()` and `Client::default()`) installs a process-wide panic hook automatically:
+Since 3.1.0, creating a client with `Client::new` (including `Client::from_env()` and `Client::default()`) installs a process-wide panic hook by default. Turn it off with `Config::with_panic_hook(false)` (below).
 
 ```rust
 let client = cronitor::Client::from_env();
 ```
 
-When any thread panics (and the hook's client has an ingest key), the hook sends one `fatal` unhandled event (`mechanism.type = "panic"`) containing the panic message, stack frames starting at the panic site, and the active scope on the panicking thread (including scopes bound with `bind_scope`), then waits up to 2 seconds for the queue to flush. The hook is chained before any previously installed panic hook, so the previous hook still runs for every panic, and creating multiple clients never adds extra hook layers.
+When any thread panics (and the hook's client has an ingest key), the hook sends one `fatal` unhandled event (`mechanism.type = "panic"`) containing the panic message, stack frames starting at the panic site, and the active scope on the panicking thread (including scopes bound with `bind_scope`). The event is queued and sent by the background thread: the hook does not hold a thread that goes on after the panic, such as a worker of an async runtime or a thread whose panic is caught. It waits for the event, for up to 2 seconds, only where the process is about to end: on the main thread, and in a build with `panic = "abort"`. If your program ends for another reason soon after a panic on another thread, call `client.flush` first. An async runtime with the `current_thread` flavor runs its tasks on the main thread, so a panicking task there is waited for. The hook is chained before any previously installed panic hook, so the previous hook still runs for every panic, and creating multiple clients never adds extra hook layers.
 
 To opt out of automatic panic hook installation for a client, pass `with_panic_hook(false)`:
 
@@ -284,7 +340,7 @@ By default (with the global panic hook enabled), a panic inside `Client::job` is
 
 #### Errors inside `Client::job`
 
-When a job returns an `Err`, the `fail` ping is sent first and an unhandled `error` event follows, bound to the same monitor and run series, with the error's type name, `Display` text and the stack of the code that called the job. When a job panics, one unhandled `fatal` event is sent with the panic message (or `"job panicked"` for non-string payloads) and the stack at the panic, bound to the same monitor and run series, and the job sends its `fail` ping and resumes the panic unchanged: by default the global panic hook installed by `Client::new` sends that event (and `Client::job` skips sending a duplicate); if you opt out with `Config::with_panic_hook(false)`, the job's own panic capture sends it after the `fail` ping instead. In both cases the event is flushed for up to 2 seconds so it is not lost if the process exits right after. Without an ingest key the job does nothing new.
+When a job returns an `Err`, the `fail` ping is sent first and an unhandled `error` event follows, bound to the same monitor and run series, with the error's type name, `Display` text and the stack of the code that called the job. When a job panics, one unhandled `fatal` event is sent with the panic message (or `"job panicked"` for non-string payloads) and the stack at the panic, bound to the same monitor and run series, and the job sends its `fail` ping and resumes the panic unchanged: by default the global panic hook installed by `Client::new` sends that event (and `Client::job` skips sending a duplicate); if you opt out with `Config::with_panic_hook(false)`, the job's own panic capture sends it after the `fail` ping instead. In both cases the job waits up to 2 seconds for the event after the `fail` ping, so it is not lost if the process exits right after. Without an ingest key the job does nothing new.
 
 Job auto-capture is on by default. Turn it off for the client or for one job (combine with `Config::with_panic_hook(false)` if you also want to disable global panic capture):
 
@@ -294,6 +350,8 @@ use cronitor::{Client, Config, JobOptions};
 let client = Client::new(Config::from_env().with_capture_exceptions(false));
 client.job_with(JobOptions::new("import-orders").capture_exceptions(false), || import_orders());
 ```
+
+The job wrapper knows the error only as `Display`, so its event has one exception and not the error's `source()` chain. An error that prints its causes in the alternate form, as `anyhow::Error` does with `{:#}`, has that text as the value of the event (`import failed: read orders.csv: No such file or directory`). To send the causes as exceptions of their own, pass the error to `capture_error` in the closure before you return it (`client.capture_error(&*err, CaptureOptions::new())` for an `anyhow` error).
 
 An error is sent once: if the job already passed an error with the same `Display` text to `capture_error`, or an inner job sent it, the outer job does not send it again. Captures you make explicitly are always sent.
 
@@ -560,6 +618,8 @@ let client = Client::new(config);
 | `release`      | `CRONITOR_RELEASE`     | none                        |
 | `capture_exceptions` | none             | `true`                      |
 | `panic_hook`   | none                   | `true`                      |
+| `in_app_include` | none                 | empty                       |
+| `in_app_exclude` | none                 | empty                       |
 
 The ingest key is the bare key of an Error App, not a URL or a DSN. The ingest URL is the host for telemetry pings (sent to `{ingest_url}/p`) and error events (sent to `{ingest_url}/e`). A value without a scheme gets `https://`, and a path prefix is kept. An ingest timeout that is not a positive number of seconds gives the default.
 
@@ -579,6 +639,8 @@ let client = Client::new(
 ```
 
 Requests are retried up to three times with exponential backoff on connection errors and `5xx` responses. Per-monitor overrides for the API key, API version and environment are available through `Monitor::with_api_key`, `Monitor::with_api_version` and `Monitor::with_env`.
+
+The SDK prints no key: `{:?}` of `Config`, `Client` and `Monitor` shows `"[redacted]"`, and errors name the host only. Its HTTP client, `ureq`, logs every request at the `DEBUG` level of the `log` facade. The ingest key goes in the `Authorization` header, which `ureq` hides in those lines, but the ping URL holds the API key and `ureq` prints it. Keep the `ureq` target at `INFO` or higher in your logger, for example `RUST_LOG=debug,ureq=info` with `env_logger`.
 
 ### Errors
 
@@ -632,7 +694,7 @@ Make sure the tests pass:
 **Optional:** Run integration tests against the real Cronitor API:
 
     export CRONITOR_TEST_API_KEY=your_api_key_here
-    cargo test --test integration -- --nocapture
+    cargo test --test integration -- --ignored --nocapture
 
 Make your change. Add tests for your change. Make the tests, formatting and lints pass:
 

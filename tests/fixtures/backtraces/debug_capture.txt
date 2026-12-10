@@ -1,0 +1,55 @@
+   0: <cronitor::client::Client>::send_error::<probeapp::jobs::import::ImportError>
+             at /home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f/cronitor-sdk-3.0.0/src/capture.rs:368:37
+   1: <cronitor::client::Client>::capture_error::<probeapp::jobs::import::ImportError>::{closure#0}
+             at /home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f/cronitor-sdk-3.0.0/src/capture.rs:353:25
+   2: <core::panic::unwind_safe::AssertUnwindSafe<<cronitor::client::Client>::capture_error<probeapp::jobs::import::ImportError>::{closure#0}> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/panic/unwind_safe.rs:275:9
+   3: std::panicking::catch_unwind::do_call::<core::panic::unwind_safe::AssertUnwindSafe<<cronitor::client::Client>::capture_error<probeapp::jobs::import::ImportError>::{closure#0}>, core::option::Option<alloc::string::String>>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:581:40
+   4: __rust_try
+   5: std::panicking::catch_unwind::<core::option::Option<alloc::string::String>, core::panic::unwind_safe::AssertUnwindSafe<<cronitor::client::Client>::capture_error<probeapp::jobs::import::ImportError>::{closure#0}>>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:544:19
+   6: std::panic::catch_unwind::<core::panic::unwind_safe::AssertUnwindSafe<<cronitor::client::Client>::capture_error<probeapp::jobs::import::ImportError>::{closure#0}>, core::option::Option<alloc::string::String>>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panic.rs:359:14
+   7: cronitor::capture::guarded::<<cronitor::client::Client>::capture_error<probeapp::jobs::import::ImportError>::{closure#0}>
+             at /home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f/cronitor-sdk-3.0.0/src/capture.rs:595:5
+   8: <cronitor::client::Client>::capture_error::<probeapp::jobs::import::ImportError>
+             at /home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f/cronitor-sdk-3.0.0/src/capture.rs:353:9
+   9: probeapp::jobs::import::capture
+             at ./src/jobs/import.rs:19:12
+  10: probeapp::jobs::import::report
+             at ./src/jobs/import.rs:15:5
+  11: probeapp::main
+             at ./src/main.rs:19:22
+  12: <fn() as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+  13: std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/sys/backtrace.rs:166:18
+  14: std::rt::lang_start::<()>::{closure#0}
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/rt.rs:206:18
+  15: <&dyn core::ops::function::Fn<(), Output = i32> + core::marker::Sync + core::panic::unwind_safe::RefUnwindSafe as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:287:21
+  16: std::panicking::catch_unwind::do_call::<&dyn core::ops::function::Fn<(), Output = i32> + core::marker::Sync + core::panic::unwind_safe::RefUnwindSafe, i32>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:581:40
+  17: std::panicking::catch_unwind::<i32, &dyn core::ops::function::Fn<(), Output = i32> + core::marker::Sync + core::panic::unwind_safe::RefUnwindSafe>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:544:19
+  18: std::panic::catch_unwind::<&dyn core::ops::function::Fn<(), Output = i32> + core::marker::Sync + core::panic::unwind_safe::RefUnwindSafe, i32>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panic.rs:359:14
+  19: std::rt::lang_start_internal::{closure#0}
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/rt.rs:175:24
+  20: std::panicking::catch_unwind::do_call::<std::rt::lang_start_internal::{closure#0}, isize>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:581:40
+  21: std::panicking::catch_unwind::<isize, std::rt::lang_start_internal::{closure#0}>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:544:19
+  22: std::panic::catch_unwind::<std::rt::lang_start_internal::{closure#0}, isize>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panic.rs:359:14
+  23: std::rt::lang_start_internal
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/rt.rs:171:5
+  24: std::rt::lang_start::<()>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/rt.rs:205:5
+  25: main
+  26: __libc_start_call_main
+             at ./csu/../sysdeps/nptl/libc_start_call_main.h:58:16
+  27: __libc_start_main_impl
+             at ./csu/../csu/libc-start.c:360:3
+  28: _start

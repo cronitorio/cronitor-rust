@@ -1,6 +1,8 @@
 use std::fmt;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::scrub::scrub_text;
+use crate::util::Secret;
 use crate::{Client, Error, MonitorData, Result};
 
 /// Timeout for pause requests.
@@ -103,7 +105,9 @@ impl PingOptions {
             params.push(("state", state.as_str().to_string()));
         }
         if let Some(message) = &self.message {
-            params.push(("message", message.clone()));
+            // the job wrapper builds messages from errors, panics and return
+            // values; those and the application's own go out without credentials
+            params.push(("message", scrub_text(message).into_owned()));
         }
         if let Some(series) = &self.series {
             params.push(("series", series.clone()));
@@ -131,7 +135,7 @@ impl PingOptions {
 pub struct Monitor {
     client: Client,
     key: String,
-    api_key: Option<String>,
+    api_key: Option<Secret>,
     api_version: Option<String>,
     env: Option<String>,
     data: Option<MonitorData>,
@@ -168,7 +172,7 @@ impl Monitor {
 
     /// Override the API key for this monitor only.
     pub fn with_api_key(mut self, api_key: impl Into<String>) -> Self {
-        self.api_key = Some(api_key.into());
+        self.api_key = Some(Secret::new(api_key));
         self
     }
 

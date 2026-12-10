@@ -1,6 +1,11 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use serde_json::{Map, Value};
+
+use crate::before_send::{BeforeSend, EventHint};
+use crate::util::Secret;
+
 /// Default timeout for Monitor API calls, in seconds.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -26,23 +31,28 @@ pub const DEFAULT_INGEST_TIMEOUT: Duration = Duration::from_secs(5);
 /// | `ingest_timeout` | `CRONITOR_INGEST_TIMEOUT` (seconds, default 5) |
 /// | `release`     | `CRONITOR_RELEASE`     |
 ///
-/// `capture_exceptions` and `panic_hook` (both default `true`) have no
-/// environment variables.
+/// `capture_exceptions` and `panic_hook` (both default `true`),
+/// `in_app_include` and `in_app_exclude` have no environment variable.
 ///
 /// Settings can also be set in code with the builder-style methods.
+///
+/// The `Debug` form prints `"[redacted]"` for a key that is set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
-    api_key: Option<String>,
+    api_key: Option<Secret>,
     api_version: Option<String>,
     environment: Option<String>,
     timeout: Duration,
     config_path: Option<PathBuf>,
-    ingest_key: Option<String>,
+    ingest_key: Option<Secret>,
     ingest_url: String,
     ingest_timeout: Duration,
     release: Option<String>,
     capture_exceptions: bool,
     panic_hook: bool,
+    in_app_include: Vec<String>,
+    in_app_exclude: Vec<String>,
+    before_send: Option<BeforeSend>,
 }
 
 impl Default for Config {
@@ -67,6 +77,9 @@ impl Config {
             release: None,
             capture_exceptions: true,
             panic_hook: true,
+            in_app_include: Vec::new(),
+            in_app_exclude: Vec::new(),
+            before_send: None,
         }
     }
 
@@ -82,12 +95,12 @@ impl Config {
             .map(Duration::from_secs)
             .unwrap_or(DEFAULT_TIMEOUT);
         Self {
-            api_key: env_var("CRONITOR_API_KEY"),
+            api_key: env_var("CRONITOR_API_KEY").map(Secret::new),
             api_version: env_var("CRONITOR_API_VERSION"),
             environment: env_var("CRONITOR_ENVIRONMENT"),
             timeout,
             config_path: env_var("CRONITOR_CONFIG").map(PathBuf::from),
-            ingest_key: env_var("CRONITOR_INGEST_KEY"),
+            ingest_key: env_var("CRONITOR_INGEST_KEY").map(Secret::new),
             ingest_url: normalize_ingest_url(&env_var("CRONITOR_INGEST_URL").unwrap_or_default()),
             ingest_timeout: env_var("CRONITOR_INGEST_TIMEOUT")
                 .and_then(|s| s.trim().parse::<f64>().ok())
@@ -96,12 +109,15 @@ impl Config {
             release: env_var("CRONITOR_RELEASE"),
             capture_exceptions: true,
             panic_hook: true,
+            in_app_include: Vec::new(),
+            in_app_exclude: Vec::new(),
+            before_send: None,
         }
     }
 
     /// Set the API key used to authenticate pings and Monitor API calls.
     pub fn with_api_key(mut self, api_key: impl Into<String>) -> Self {
-        self.api_key = Some(api_key.into());
+        self.api_key = Some(Secret::new(api_key));
         self
     }
 
@@ -132,7 +148,7 @@ impl Config {
     /// Set the ingest key of an Error App. Errors and messages are captured
     /// only when it is set. It is a bare key, not a URL or a DSN.
     pub fn with_ingest_key(mut self, ingest_key: impl Into<String>) -> Self {
-        self.ingest_key = Some(ingest_key.into());
+        self.ingest_key = Some(Secret::new(ingest_key));
         self
     }
 
@@ -177,6 +193,88 @@ impl Config {
     /// nor changes the client used by an already installed hook.
     pub fn with_panic_hook(mut self, panic_hook: bool) -> Self {
         self.panic_hook = panic_hook;
+        self
+    }
+
+    /// Call `hook` with every event before it is sent, and send what it
+    /// returns: the event, changed or not, or `None` to drop it.
+    ///
+    /// The hook gets every error and message event of the client once:
+    /// events of `capture_error`, `capture_anyhow`, `capture_message`,
+    /// panics, failed jobs and log records. It is not called for telemetry
+    /// pings. The event is the JSON object Cronitor receives, after the
+    /// SDK's own filters and with its stack frames, before it is trimmed to
+    /// its size limit. The hook cannot change the `event_id`.
+    ///
+    /// The hook runs on the client's background sending thread, not on the
+    /// thread that captured the event. It fails closed: when it panics, the
+    /// event is dropped, a warning is logged, and [`crate::Client::flush`]
+    /// counts the event as not delivered. A panic in the hook never reaches
+    /// the application.
+    ///
+    /// ```
+    /// use cronitor::Config;
+    /// use serde_json::Value;
+    ///
+    /// let config = Config::new().with_before_send(|mut event, _hint| {
+    ///     if let Some(Value::Object(extra)) = event.get_mut("extra") {
+    ///         extra.remove("customer_note");
+    ///     }
+    ///     Some(event)
+    /// });
+    /// ```
+    pub fn with_before_send<F>(mut self, hook: F) -> Self
+    where
+        F: Fn(Map<String, Value>, &EventHint) -> Option<Map<String, Value>> + Send + Sync + 'static,
+    {
+        self.before_send = Some(BeforeSend::new(hook));
+        self
+    }
+
+    /// Mark the stack frames of these crates or modules as the
+    /// application's ("in-app"), whatever the default rule says. Each entry
+    /// is a module path prefix such as `"mylib"` or `"mylib::jobs"`.
+    ///
+    /// Cronitor groups an error by its in-app frames and shows the newest of
+    /// them as where the error happened. By default a frame is in-app unless
+    /// its source file belongs to the Rust toolchain, the cargo registry or
+    /// a git dependency, or its crate is the standard library or a common
+    /// runtime or framework crate (`tokio`, `futures`, `hyper`, `tower`,
+    /// `axum`, `actix`, `rayon`, `serde`, `tracing` and their families,
+    /// among others). A build without debug information has no file names,
+    /// so there every other dependency counts as the application: list
+    /// those with [`Config::with_in_app_exclude`].
+    ///
+    /// A build with `debug = "line-tables-only"` names its functions
+    /// without their module path (`run`, not `mylib::jobs::run`). There an
+    /// entry that names a whole crate (`"mylib"`) matches the frames whose
+    /// source file is in that crate's directory of the cargo registry, or
+    /// in a git dependency's repository of that name; an entry for a module
+    /// matches nothing.
+    pub fn with_in_app_include<I, S>(mut self, prefixes: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.in_app_include = prefixes.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Mark the stack frames of these crates or modules as not the
+    /// application's. Each entry is a module path prefix such as
+    /// `"sqlx"` or `"myapp::generated"`. [`Config::with_in_app_include`]
+    /// wins when both match.
+    ///
+    /// A build with `debug = "line-tables-only"` names its functions
+    /// without their module path, so there an entry cannot take a module of
+    /// the application out. Dependencies from the cargo registry and from
+    /// git are not in-app in such a build whatever is listed.
+    pub fn with_in_app_exclude<I, S>(mut self, prefixes: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.in_app_exclude = prefixes.into_iter().map(Into::into).collect();
         self
     }
 
@@ -234,6 +332,21 @@ impl Config {
     /// Whether [`crate::Client::new`] installs the process-wide panic hook.
     pub fn panic_hook(&self) -> bool {
         self.panic_hook
+    }
+
+    /// The hook set with [`Config::with_before_send`].
+    pub(crate) fn before_send(&self) -> Option<&BeforeSend> {
+        self.before_send.as_ref()
+    }
+
+    /// The module path prefixes set with [`Config::with_in_app_include`].
+    pub fn in_app_include(&self) -> &[String] {
+        &self.in_app_include
+    }
+
+    /// The module path prefixes set with [`Config::with_in_app_exclude`].
+    pub fn in_app_exclude(&self) -> &[String] {
+        &self.in_app_exclude
     }
 }
 
