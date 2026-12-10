@@ -78,6 +78,7 @@ impl log::Log for Logger {
                         Some(&message),
                         extra,
                         None,
+                        false,
                     );
                 }
                 log::Level::Warn => {

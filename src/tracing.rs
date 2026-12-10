@@ -4,7 +4,6 @@
 //! By default, `ERROR` events are captured as Cronitor events and `WARN`/`INFO`
 //! events are recorded as breadcrumbs on the active [`crate::Scope`].
 
-use std::backtrace::Backtrace;
 use std::error::Error as StdError;
 use std::fmt;
 
@@ -19,7 +18,6 @@ use crate::capture::{
     debug_type_name, exception_value, Mechanism, MAX_CHAINED_ERRORS, MAX_MESSAGE_LENGTH,
 };
 use crate::scope::{add_breadcrumb, Breadcrumb};
-use crate::stack;
 use crate::util::{
     debug_text_bounded, display_text_bounded, in_sdk, is_sdk_target, truncate_bytes_with_ellipsis,
     with_in_sdk, MAX_LOG_FIELD_BYTES,
@@ -118,20 +116,12 @@ impl CronitorLayer {
             extra.insert("tracing.location".into(), Value::String(location));
         }
 
+        // the stack of an error chain goes to the error itself, the newest value
+        let tracing_stack = visitor.error_chain.is_some();
         let exceptions = if let Some(chain) = visitor.error_chain {
-            let frames = stack::tracing_frames(&Backtrace::force_capture());
-            let mut frames = Some(frames);
             let mut values: Vec<Value> = chain
                 .into_iter()
-                .map(|(name, value)| {
-                    exception_value(
-                        &name,
-                        None,
-                        &value,
-                        Mechanism::TRACING,
-                        frames.take().unwrap_or_default(),
-                    )
-                })
+                .map(|(name, value)| exception_value(&name, None, &value, Mechanism::TRACING))
                 .collect();
             values.reverse();
             Some(values)
@@ -145,7 +135,6 @@ impl CronitorLayer {
                 Some(target),
                 &error_msg,
                 Mechanism::TRACING,
-                Vec::new(),
             )])
         } else {
             None
@@ -163,6 +152,7 @@ impl CronitorLayer {
             formatted_message,
             extra,
             exceptions,
+            tracing_stack,
         );
     }
 }

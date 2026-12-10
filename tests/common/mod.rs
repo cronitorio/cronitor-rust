@@ -43,6 +43,33 @@ pub fn logged() -> Vec<String> {
     LINES.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
+/// What the build of this test binary can tell about a stack frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Build {
+    /// `cargo test`: full debug information, nothing inlined.
+    Debug,
+    /// An optimized build with file names and line numbers, such as
+    /// `cargo test --release` with `debug = "line-tables-only"`.
+    Lines,
+    /// An optimized build without debug information: `cargo test --release`.
+    Bare,
+}
+
+/// The kind of build this test binary is, found from a backtrace of the
+/// standard library, not from this crate.
+#[inline(never)]
+pub fn build() -> Build {
+    if cfg!(debug_assertions) {
+        return Build::Debug;
+    }
+    let stack = std::backtrace::Backtrace::force_capture().to_string();
+    if stack.contains("common/mod.rs") || stack.contains("common\\mod.rs") {
+        Build::Lines
+    } else {
+        Build::Bare
+    }
+}
+
 use std::collections::HashMap;
 use std::io::Read;
 
@@ -122,6 +149,18 @@ pub fn collect_envelopes<'a>(
     server.mock(|when, then| {
         when.method(POST).path(path).matches(record_envelope);
         then.status(status);
+    })
+}
+
+/// Like [`collect_envelopes`], for a host that takes `delay` to answer.
+pub fn collect_envelopes_slowly<'a>(
+    server: &'a MockServer,
+    path: &str,
+    delay: std::time::Duration,
+) -> httpmock::Mock<'a> {
+    server.mock(|when, then| {
+        when.method(POST).path(path).matches(record_envelope);
+        then.status(200).delay(delay);
     })
 }
 

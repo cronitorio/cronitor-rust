@@ -17,7 +17,10 @@ fn client_for(server: &MockServer, ingest_key: &str) -> Client {
     Client::new(
         Config::new()
             .with_ingest_key(ingest_key)
-            .with_ingest_url(server.base_url()),
+            .with_ingest_url(server.base_url())
+            // This test crate's name starts with `tracing_`, which the
+            // default in-app rule takes for a crate of the `tracing` family.
+            .with_in_app_include(["tracing_integration"]),
     )
 }
 
@@ -267,7 +270,14 @@ fn cronitor_prefixed_user_targets_and_field_caps_are_enforced() {
     assert_eq!(ev["extra"]["order"], 7);
     let blob = ev["extra"]["blob"].as_str().unwrap();
     assert!(blob.len() <= 8 * 1024);
-    assert!(blob.ends_with("..."));
+    // The layer cuts the field to 8 KiB with "..."; the event then keeps
+    // the first 1000 characters of an extra value and says so in `_trimmed`.
+    assert_eq!(blob.chars().count(), 1000);
+    assert!(blob.chars().all(|c| c == '\u{e9}'));
+    assert_eq!(
+        ev["extra"]["_trimmed"],
+        "1 extra value cut to 1000 characters"
+    );
     let crumbs = ev["breadcrumbs"]["values"].as_array().unwrap();
     assert_eq!(crumbs.len(), 1);
     let crumb_body = crumbs[0]["data"]["body"].as_str().unwrap();

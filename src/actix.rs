@@ -173,7 +173,6 @@ fn capture_actix_error(client: &Client, err: &ActixError, downcasters: &[ErrorDo
         None,
         &display_text(inner),
         Mechanism::ACTIX,
-        Vec::new(),
     )];
     let mut cause: Option<&(dyn StdError + 'static)> = downcasters
         .iter()
@@ -191,10 +190,9 @@ fn capture_actix_error(client: &Client, err: &ActixError, downcasters: &[ErrorDo
             None,
             &display_text(source),
             Mechanism::ACTIX,
-            Vec::new(),
         ));
         cause = source.source();
     }
     values.reverse();
-    client.capture_integration_event(Level::Error, None, None, Map::new(), Some(values));
+    client.capture_integration_event(Level::Error, None, None, Map::new(), Some(values), false);
 }

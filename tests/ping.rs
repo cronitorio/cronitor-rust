@@ -225,6 +225,44 @@ fn ping_retries_connection_errors_then_returns_http_error() {
 }
 
 #[test]
+fn a_failed_ping_returns_an_error_that_does_not_print_the_api_key() {
+    use std::error::Error as _;
+
+    // The URL of a ping holds the API key. Nothing listens on this port.
+    let client = Client::new(
+        Config::new()
+            .with_api_key(FAKE_API_KEY)
+            .with_ingest_url("http://127.0.0.1:9"),
+    )
+    .with_retry_backoff(std::time::Duration::from_millis(1));
+    let err = client
+        .monitor(FAKE_KEY)
+        .ping(PingOptions::new().message("checking"))
+        .unwrap_err();
+
+    let mut printed = vec![err.to_string(), format!("{err:?}"), format!("{err:#?}")];
+    // what `anyhow`'s `{:#}` and `capture_error` print: the chain of sources
+    let mut source = err.source();
+    while let Some(cause) = source {
+        printed.push(cause.to_string());
+        printed.push(format!("{cause:?}"));
+        source = cause.source();
+    }
+    for text in &printed {
+        assert!(!text.contains(FAKE_API_KEY), "{text}");
+        assert!(!text.contains(FAKE_KEY), "the path is not printed: {text}");
+        assert!(!text.contains("checking"), "nor the query: {text}");
+    }
+    // the rest of what `ureq` says is kept: where, what kind, and why
+    let text = err.to_string();
+    assert!(
+        text.starts_with("HTTP error: http://127.0.0.1:9: Connection Failed: "),
+        "{text}"
+    );
+    assert!(format!("{err:?}").starts_with("Http("), "{err:?}");
+}
+
+#[test]
 fn ping_does_not_retry_4xx_responses() {
     let server = MockServer::start();
     let mock = server.mock(|when, then| {
