@@ -69,7 +69,7 @@ let sent: Result<usize, std::io::Error> = client.job("send-invoices", || {
 });
 ```
 
-The closure's `Ok` value is sent as the `complete` message (via its `Debug` form) and the `Err` value's `Display` form as the `fail` message. Use `JobOptions::log_output(false)` to keep the return value out of the message.
+The closure's `Ok` value is sent as the `complete` message (via its `Debug` form) and the `Err` value's `Display` form as the `fail` message. Use `JobOptions::log_output(false)` to keep the return value out of the message. Credentials in a ping message (the job's or one you set with `PingOptions::message`) are replaced with `[Filtered]` before the ping is sent, as in error events: `Bearer` and `Basic` tokens, URL user info, and `name=value` with the name of a credential. Other text, such as e-mail addresses, is sent as written.
 
 #### You can provide monitor attributes that will be synced when your app starts
 

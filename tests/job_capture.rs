@@ -553,3 +553,48 @@ fn jobs_panicking_on_two_threads_each_send_their_own_stack() {
         );
     }
 }
+
+#[test]
+fn ping_messages_built_from_errors_panics_and_return_values_hold_no_credentials() {
+    let (_server, client) = collector("1000000000000000000000000000000f");
+
+    let _: Result<(), String> = client.job("scrub-err", || {
+        Err("charge failed: token=tok-secret-1 for https://u:pw-secret-2@db".to_string())
+    });
+    let panicked = panic::catch_unwind(AssertUnwindSafe(|| {
+        client.job::<(), String, _>("scrub-panic", || panic!("lost Bearer b-secret-3"))
+    }));
+    assert!(panicked.is_err());
+    let _: Result<String, String> = client.job("scrub-ok", || {
+        Ok("logged in with password=pw-secret-4".to_string())
+    });
+    client
+        .monitor("scrub-own")
+        .ping(
+            cronitor::PingOptions::new().message("rotated api_key=k-secret-5 for ada@example.test"),
+        )
+        .unwrap();
+
+    let message = |key: &str, state: &str| -> String {
+        pings_for(key)
+            .into_iter()
+            .find(|(params, _)| params.get("state").map(String::as_str) == Some(state))
+            .and_then(|(params, _)| params.get("message").cloned())
+            .unwrap_or_default()
+    };
+    assert_eq!(
+        message("scrub-err", "fail"),
+        "charge failed: token=[Filtered] for https://[Filtered]@db"
+    );
+    assert_eq!(message("scrub-panic", "fail"), "lost Bearer [Filtered]");
+    assert_eq!(
+        message("scrub-ok", "complete"),
+        "\"logged in with password=[Filtered]\""
+    );
+    // the scrubber looks for credentials, not for personal data
+    let own = pings_for("scrub-own")
+        .into_iter()
+        .find_map(|(params, _)| params.get("message").cloned())
+        .unwrap_or_default();
+    assert_eq!(own, "rotated api_key=[Filtered] for ada@example.test");
+}

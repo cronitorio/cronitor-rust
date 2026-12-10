@@ -1,6 +1,7 @@
 use std::fmt;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::scrub::scrub_text;
 use crate::util::Secret;
 use crate::{Client, Error, MonitorData, Result};
 
@@ -104,7 +105,9 @@ impl PingOptions {
             params.push(("state", state.as_str().to_string()));
         }
         if let Some(message) = &self.message {
-            params.push(("message", message.clone()));
+            // the job wrapper builds messages from errors, panics and return
+            // values; those and the application's own go out without credentials
+            params.push(("message", scrub_text(message).into_owned()));
         }
         if let Some(series) = &self.series {
             params.push(("series", series.clone()));

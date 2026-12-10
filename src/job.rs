@@ -5,10 +5,11 @@ use std::panic::{self, AssertUnwindSafe};
 
 use serde_json::Value;
 
-use crate::capture::{enter_job, Failure, PanicId};
+use crate::capture::{enter_job, Failure, PanicId, SCRUB_LIMIT};
 use crate::http::describe;
 use crate::monitor::unix_time;
-use crate::util::{causes_text, display_text, truncate};
+use crate::scrub::scrubbed;
+use crate::util::{causes_text, display_text};
 use crate::{Client, Monitor, PingOptions, PutOptions, Result, State};
 
 /// Longest message sent with a `complete` or `fail` ping, in characters.
@@ -147,7 +148,7 @@ impl Client {
                 .series(start)
                 .metric("duration", duration);
             if let Some(message) = message {
-                opts = opts.message(truncate(&message, MAX_PING_MESSAGE));
+                opts = opts.message(scrubbed(&message, SCRUB_LIMIT, MAX_PING_MESSAGE));
             }
             send_ping(&monitor, opts);
         };

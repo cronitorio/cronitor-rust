@@ -75,6 +75,9 @@ old group stops receiving events and can be resolved.
   with `[Filtered]` before the event is sent: `Bearer` and `Basic` tokens, URL user info,
   and `name=value` or `name: value` with the name of a credential. Cronitor removed these
   on its side already; now they do not leave the machine. E-mail addresses are not masked.
+- The same credentials are replaced in ping messages: the `fail` message that `Client::job`
+  builds from an error or a panic, the `complete` message built from the return value, and
+  a message set with `PingOptions::message`. The message stays cut to 2000 characters.
 - A panic inside `Client::job` is captured at level `fatal` (keeping the `"job panicked"`
   value for non-string payloads). It was `error`, the same as a job that returned an
   `Err`. An alert rule on `level: [fatal]` now matches job panics. With the panic hook on
