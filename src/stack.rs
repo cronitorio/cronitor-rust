@@ -220,7 +220,10 @@ fn select_anyhow(mut frames: Vec<RawFrame>) -> Vec<RawFrame> {
     let mut skip = None;
     for (index, frame) in frames.iter().enumerate() {
         let app = in_app(&frame.function, frame.file.as_deref());
-        if is_sdk_frame(&frame.function) || (!app && is_anyhow_machinery(&frame.function)) {
+        if is_sdk_frame(&frame.function)
+            || is_anyhow_frame(&frame.function)
+            || (!app && is_anyhow_machinery(&frame.function))
+        {
             skip = Some(index);
         } else if app {
             break;
@@ -255,7 +258,8 @@ fn in_app(function: &str, file: Option<&str>) -> bool {
         if library.iter().any(|part| file.contains(part)) {
             return false;
         }
-    } else if is_anyhow_frame(function) {
+    }
+    if is_anyhow_frame(function) {
         return false;
     }
     let path = function
@@ -503,6 +507,10 @@ mod tests {
         assert!(!in_app(
             "<E as anyhow::context::ext::StdError>::ext_context",
             None
+        ));
+        assert!(!in_app(
+            "<E as anyhow::context::ext::StdError>::ext_context",
+            Some("/build/vendor/anyhow-1.0.105/src/context.rs")
         ));
         assert!(in_app(
             "<anyhow::Error as myapp::Report>::report",
