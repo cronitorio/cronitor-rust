@@ -6,9 +6,12 @@
 
 use std::borrow::Cow;
 
+#[cfg(feature = "tracing")]
 use serde_json::Value;
 
-use crate::scrub::{is_sensitive_name, scrub_text, FILTERED};
+use crate::scrub::FILTERED;
+#[cfg(feature = "tracing")]
+use crate::scrub::{is_sensitive_name, scrub_text};
 
 /// The text of a log record: addresses masked unless PII is sent.
 pub(crate) fn log_text(text: String, send_default_pii: bool) -> String {
@@ -24,6 +27,7 @@ pub(crate) fn log_text(text: String, send_default_pii: bool) -> String {
 /// A field of a log record kept in a breadcrumb: `[Filtered]` when its name
 /// is that of a credential; text has its credentials filtered, and its
 /// addresses masked unless PII is sent.
+#[cfg(feature = "tracing")]
 pub(crate) fn log_field(name: &str, value: Value, send_default_pii: bool) -> Value {
     if is_sensitive_name(name) {
         return Value::String(FILTERED.to_string());
