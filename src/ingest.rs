@@ -17,7 +17,7 @@ use flate2::write::GzEncoder;
 use flate2::Compression;
 use serde_json::{json, Map, Value};
 
-use crate::http::describe_transport;
+use crate::http::{describe_transport, USER_AGENT};
 use crate::stack::Recorded;
 use crate::util::Secret;
 use crate::Config;
@@ -570,7 +570,7 @@ impl Worker {
             .timeout(self.timeout)
             .set("Content-Type", "application/x-sentry-envelope")
             .set("Content-Encoding", "gzip")
-            .set("User-Agent", SDK_NAME)
+            .set("User-Agent", USER_AGENT)
             .set("X-Sentry-Auth", &auth_header(&self.credentials.ingest_key))
             .send_bytes(&body);
         let response = match result {

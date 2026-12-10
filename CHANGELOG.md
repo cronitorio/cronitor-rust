@@ -79,6 +79,8 @@ old group stops receiving events and can be resolved.
 
 ### Fixed
 
+- Envelopes are sent with `User-Agent: cronitor-rust/<version>`, as pings and API calls
+  are. They were sent with `cronitor-rust` and no version.
 - The API key is no longer printed by the SDK's own types. `Error::Http`, which a failed
   ping returns, printed the request URL in its `Display` and `Debug` forms, and the URL of
   a ping holds the API key; it now prints the scheme, host and port and what went wrong

@@ -45,7 +45,7 @@ fn capture_message_posts_a_gzipped_envelope_with_the_sentry_headers() {
         "application/x-sentry-envelope"
     );
     assert_eq!(envelope.headers["content-encoding"], "gzip");
-    assert_eq!(envelope.headers["user-agent"], "cronitor-rust");
+    assert_eq!(envelope.headers["user-agent"], cronitor::USER_AGENT);
     assert_eq!(
         envelope.headers["x-sentry-auth"],
         format!(
