@@ -71,6 +71,8 @@ fn read_config_missing_file_is_a_config_validation_error() {
 
 #[test]
 fn validate_config_puts_yaml_with_rollback() {
+    // it logs the same line as the test that reads the log
+    let _logs = common::record_logs();
     let server = MockServer::start();
     let mock = server.mock(|when, then| {
         when.method(PUT)
