@@ -31,6 +31,7 @@ mod http;
 mod ingest;
 mod job;
 mod monitor;
+mod scope;
 mod stack;
 mod tls;
 mod util;
@@ -48,4 +49,8 @@ pub use error_api::{
 pub use http::USER_AGENT;
 pub use job::JobOptions;
 pub use monitor::{Monitor, PingOptions, State};
+pub use scope::{
+    add_breadcrumb, configure_scope, with_scope, Breadcrumb, Scope, ScopeBound, ScopeFutureExt,
+    User,
+};
 pub use yaml_config::{ConfigSummary, DEFAULT_CONFIG_PATH};

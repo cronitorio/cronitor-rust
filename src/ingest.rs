@@ -127,16 +127,18 @@ pub(crate) fn format_timestamp(time: SystemTime) -> String {
 /// The event as JSON, trimmed to at most [`MAX_EVENT_BYTES`] when possible.
 ///
 /// An oversized event loses, until it fits: every frame's source context,
-/// then `extra`, then all but the last 20 frames of each exception.
-/// `extra._trimmed` says what was dropped.
+/// then `extra`, then oldest breadcrumbs, then `contexts`, then all but the
+/// last 20 frames of each exception. `extra._trimmed` says what was dropped.
 pub(crate) fn event_bytes(mut event: Value) -> Option<Vec<u8>> {
     let mut payload = serde_json::to_vec(&event).ok()?;
     if payload.len() <= MAX_EVENT_BYTES {
         return Some(payload);
     }
-    let trims: [(&str, Trim); 3] = [
+    let trims: [(&str, Trim); 5] = [
         ("source context dropped", drop_source_context),
         ("extra dropped", drop_extra),
+        ("breadcrumbs dropped", drop_breadcrumbs),
+        ("contexts dropped", drop_contexts),
         ("frames cut to the last 20 per exception", keep_last_frames),
     ];
     let mut dropped: Vec<&str> = Vec::new();
@@ -205,6 +207,48 @@ fn drop_extra(event: &mut Value) -> bool {
         }
         _ => false,
     }
+}
+
+fn drop_breadcrumbs(event: &mut Value) -> bool {
+    let current_len = serde_json::to_vec(event).map(|v| v.len()).unwrap_or(0);
+    let Some(values) = event
+        .get_mut("breadcrumbs")
+        .and_then(|b| b.get_mut("values"))
+        .and_then(Value::as_array_mut)
+    else {
+        return false;
+    };
+    if values.is_empty() {
+        if let Some(obj) = event.as_object_mut() {
+            obj.remove("breadcrumbs");
+        }
+        return false;
+    }
+    // Leave room for the `_trimmed` note appended after this trim step.
+    let target = MAX_EVENT_BYTES.saturating_sub(256);
+    let needed = current_len.saturating_sub(target);
+    let mut freed = 0usize;
+    let mut drop_count = 0usize;
+    for crumb in values.iter() {
+        drop_count += 1;
+        freed += serde_json::to_vec(crumb).map(|v| v.len() + 1).unwrap_or(0);
+        if freed >= needed {
+            break;
+        }
+    }
+    values.drain(..drop_count);
+    if values.is_empty() {
+        if let Some(obj) = event.as_object_mut() {
+            obj.remove("breadcrumbs");
+        }
+    }
+    true
+}
+
+fn drop_contexts(event: &mut Value) -> bool {
+    event
+        .as_object_mut()
+        .is_some_and(|obj| obj.remove("contexts").is_some())
 }
 
 fn keep_last_frames(event: &mut Value) -> bool {
@@ -683,6 +727,44 @@ mod tests {
         assert_eq!(
             out["extra"]["_trimmed"],
             "source context dropped; extra dropped; frames cut to the last 20 per exception: event over 900 KB"
+        );
+    }
+
+    #[test]
+    fn an_oversized_event_drops_oldest_breadcrumbs_and_contexts_before_frames() {
+        let mut ev = event(30, 10, 10);
+        let crumbs: Vec<Value> = (0..50)
+            .map(|i| json!({"message": format!("{i}-{}", "b".repeat(25_000))}))
+            .collect();
+        ev["breadcrumbs"] = json!({"values": crumbs});
+        ev["contexts"] = json!({"os": {"name": "linux"}});
+
+        let out = trimmed(ev);
+        let kept_crumbs = out["breadcrumbs"]["values"].as_array().unwrap();
+        assert!(!kept_crumbs.is_empty() && kept_crumbs.len() < 50);
+        assert!(kept_crumbs.last().unwrap()["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("49-"));
+        assert!(out.get("contexts").is_some());
+        assert_eq!(
+            out["exception"]["values"][1]["stacktrace"]["frames"]
+                .as_array()
+                .unwrap()
+                .len(),
+            30
+        );
+
+        let mut big_ctx = event(30, 10, 10);
+        big_ctx["contexts"] = json!({"huge": "c".repeat(1_200_000)});
+        let out = trimmed(big_ctx);
+        assert!(out.get("contexts").is_none());
+        assert_eq!(
+            out["exception"]["values"][1]["stacktrace"]["frames"]
+                .as_array()
+                .unwrap()
+                .len(),
+            30
         );
     }
 

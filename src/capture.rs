@@ -5,20 +5,21 @@
 //! filled in for captures made on the job's thread.
 
 use std::backtrace::Backtrace;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::hash_map::{DefaultHasher, RandomState};
 use std::error::Error as StdError;
 use std::fmt::{self, Debug, Display, Write};
 use std::hash::{BuildHasher, Hash, Hasher};
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Once;
+use std::sync::{Mutex, Once, OnceLock};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Map, Value};
 
 use crate::ingest::{format_timestamp, sdk_info};
+use crate::scope::{Breadcrumb, Scope, User};
 use crate::stack;
 use crate::util::{display_text, truncate};
 use crate::{Client, Monitor};
@@ -27,13 +28,13 @@ const MONITOR_TAG: &str = "cronitor.monitor";
 const SERIES_TAG: &str = "cronitor.series";
 
 const MAX_VALUE_LENGTH: usize = 4000;
-const MAX_MESSAGE_LENGTH: usize = 4000;
+pub(crate) const MAX_MESSAGE_LENGTH: usize = 4000;
 const MAX_TAGS: usize = 50;
 const MAX_TAG_KEY_LENGTH: usize = 64;
 const MAX_TAG_VALUE_LENGTH: usize = 400;
 const MAX_FINGERPRINT_PARTS: usize = 32;
 const MAX_FINGERPRINT_PART_LENGTH: usize = 1024;
-const MAX_FIELD_LENGTH: usize = 255;
+pub(crate) const MAX_FIELD_LENGTH: usize = 255;
 const MAX_TYPE_LENGTH: usize = 128;
 const MAX_MECHANISM_LENGTH: usize = 64;
 const MAX_CHAINED_ERRORS: usize = 10;
@@ -162,10 +163,17 @@ struct JobFrame {
     captured: Vec<u64>,
 }
 
+static PANIC_CLIENT: OnceLock<Mutex<Option<Client>>> = OnceLock::new();
+
+fn panic_client() -> &'static Mutex<Option<Client>> {
+    PANIC_CLIENT.get_or_init(|| Mutex::new(None))
+}
+
 thread_local! {
     static JOBS: RefCell<Vec<JobFrame>> = const { RefCell::new(Vec::new()) };
     /// The stack of the latest panic on this thread, recorded by the panic hook.
     static PANIC_STACK: RefCell<Option<Backtrace>> = const { RefCell::new(None) };
+    static IN_PANIC_HOOK: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Marks a job as running on this thread until it is dropped.
@@ -182,7 +190,7 @@ pub(crate) fn enter_job(
     capture_panics: bool,
 ) -> JobGuard {
     if capture_panics {
-        install_panic_hook();
+        ensure_panic_hook();
     }
     take_panic_stack();
     let frame = JobFrame {
@@ -210,10 +218,10 @@ impl Drop for JobGuard {
     }
 }
 
-/// Chain a panic hook, once per process, that records the stack of a panic
-/// on a thread where a job with capture is running. The hook that was
-/// installed before it runs after it, for every panic.
-fn install_panic_hook() {
+/// Chain a single process-wide panic hook before the previously installed hook.
+/// Handles both global panic capture (when a client is installed) and stack
+/// recording for panicking jobs.
+fn ensure_panic_hook() {
     static INSTALL: Once = Once::new();
     if thread::panicking() {
         return;
@@ -221,23 +229,80 @@ fn install_panic_hook() {
     INSTALL.call_once(|| {
         let previous = panic::take_hook();
         panic::set_hook(Box::new(move |info| {
-            record_panic_stack();
+            let reentered = IN_PANIC_HOOK
+                .try_with(|flag| flag.replace(true))
+                .unwrap_or(true);
+            if !reentered {
+                struct Reset;
+                impl Drop for Reset {
+                    fn drop(&mut self) {
+                        let _ = IN_PANIC_HOOK.try_with(|flag| flag.set(false));
+                    }
+                }
+                let _reset = Reset;
+                let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+                    on_panic(info.payload());
+                }));
+            }
             previous(info);
         }));
     });
 }
 
-fn record_panic_stack() {
-    let wanted = JOBS
+pub(crate) fn panic_payload_message(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "Box<dyn Any>".to_string()
+    }
+}
+
+fn on_panic(payload: &(dyn std::any::Any + Send)) {
+    let client = panic_client()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let job_wants_stack = JOBS
         .try_with(|jobs| {
             jobs.try_borrow()
-                .is_ok_and(|jobs| jobs.iter().any(|job| job.capture_panics))
+                .ok()
+                .is_some_and(|jobs| jobs.iter().any(|job| job.capture_panics))
         })
         .unwrap_or(false);
-    if wanted {
-        let stack = Backtrace::force_capture();
-        let _ =
-            PANIC_STACK.try_with(|slot| slot.try_borrow_mut().map(|mut slot| *slot = Some(stack)));
+    if client.is_none() && !job_wants_stack {
+        return;
+    }
+    let backtrace = Backtrace::force_capture();
+    let mut sent = false;
+    if let Some(client) = client {
+        if client.transport.ready() {
+            let message = panic_payload_message(payload);
+            let frames = stack::frames(&backtrace, true);
+            let values = [exception_value(
+                "panic",
+                None,
+                &message,
+                Mechanism::PANIC,
+                frames,
+            )];
+            let (event_id, mut event) =
+                client.base_event(CaptureOptions::new(), Level::Fatal, None);
+            event.insert("exception".into(), json!({"values": values}));
+            if client.submit(event_id, event).is_some() {
+                remember_captured(&message);
+                sent = true;
+                client.transport.flush(JOB_FLUSH_TIMEOUT);
+            }
+        }
+    }
+    if !sent && job_wants_stack {
+        let _ = PANIC_STACK.try_with(|slot| {
+            if let Ok(mut slot) = slot.try_borrow_mut() {
+                *slot = Some(backtrace);
+            }
+        });
     }
 }
 
@@ -323,6 +388,11 @@ impl Mechanism {
         kind: "cronitor.job",
         handled: false,
     };
+    /// A panic captured by the global panic hook.
+    const PANIC: Self = Self {
+        kind: "panic",
+        handled: false,
+    };
 }
 
 /// What made a job fail.
@@ -334,6 +404,16 @@ pub(crate) enum Failure {
 }
 
 impl Client {
+    /// Install a process-wide panic hook that captures panics with this client.
+    ///
+    /// The hook is chained once per process before the previously installed
+    /// hook, so the previous hook still runs for every panic. Calling this
+    /// method again with another client replaces the client used by the hook.
+    pub fn install_panic_hook(&self) {
+        *panic_client().lock().unwrap_or_else(|e| e.into_inner()) = Some(self.clone());
+        ensure_panic_hook();
+    }
+
     /// Send an error event with its chain of [`source`](StdError::source)
     /// errors (at most 10, oldest cause first) and the stack of this call.
     /// Returns the event id, or `None` when the event was not queued, for
@@ -412,27 +492,27 @@ impl Client {
             if !self.transport.configured() || captured_in_job(text) || !self.transport.ready() {
                 return None;
             }
-            let (module, name, frames) = match failure {
+            let (module, name, frames, default_level) = match failure {
                 Failure::Error(type_name) => {
                     let (module, name) = match unboxed(type_name) {
                         dynamic if dynamic.starts_with("dyn ") => (None, "Error"),
                         concrete => split_type_name(concrete),
                     };
                     let stack = Backtrace::force_capture();
-                    (module, name, stack::frames(&stack, false))
+                    (module, name, stack::frames(&stack, false), Level::Error)
                 }
                 Failure::Panic => {
                     let frames = match take_panic_stack() {
                         Some(stack) => stack::frames(&stack, true),
                         None => stack::frames(&Backtrace::force_capture(), false),
                     };
-                    (None, "panic", frames)
+                    (None, "panic", frames, Level::Fatal)
                 }
             };
             let values = [exception_value(name, module, text, Mechanism::JOB, frames)];
             let options = CaptureOptions::new().series(series);
             let (event_id, mut event) =
-                self.base_event(options, Level::Error, Some((monitor, env)));
+                self.base_event(options, default_level, Some((monitor, env)));
             event.insert("exception".into(), json!({"values": values}));
             let event_id = self.submit(event_id, event)?;
             remember_captured(text);
@@ -497,6 +577,7 @@ impl Client {
         default_level: Level,
         bound: Option<(&str, Option<&str>)>,
     ) -> (String, Map<String, Value>) {
+        let scope = Scope::current();
         let tag = |name: &str| {
             options
                 .tags
@@ -517,18 +598,45 @@ impl Client {
         let bindings = [(MONITOR_TAG, monitor), (SERIES_TAG, series)]
             .into_iter()
             .filter_map(|(key, value)| Some((key.to_string(), value?)));
-        for (key, value) in bindings.chain(options.tags) {
+        let scope_tags = scope
+            .tags()
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone()));
+        for (key, value) in bindings.chain(options.tags).chain(scope_tags) {
             let key = truncate(&key, MAX_TAG_KEY_LENGTH);
             if tags.len() < MAX_TAGS && !tags.contains_key(key) {
                 let value = truncate(&value, MAX_TAG_VALUE_LENGTH).to_string();
                 tags.insert(key.to_string(), Value::String(value));
             }
         }
-        let extra: Map<String, Value> = options
-            .extra
-            .into_iter()
-            .map(|(key, value)| (key, json_safe(value, 1)))
-            .collect();
+
+        let mut extra = Map::new();
+        for (key, value) in scope.extra() {
+            extra.insert(key.clone(), json_safe(value.clone(), 1));
+        }
+        for (key, value) in options.extra {
+            extra.insert(key, json_safe(value, 1));
+        }
+
+        let mut contexts = default_contexts();
+        for (name, value) in scope.contexts() {
+            contexts.insert(
+                truncate(name, MAX_FIELD_LENGTH).to_string(),
+                json_safe(value.clone(), 1),
+            );
+        }
+
+        let fingerprint = options.fingerprint.or_else(|| {
+            scope.fingerprint().map(|parts| {
+                parts
+                    .iter()
+                    .take(MAX_FINGERPRINT_PARTS)
+                    .map(|part| truncate(part, MAX_FINGERPRINT_PART_LENGTH).to_string())
+                    .collect()
+            })
+        });
+
+        let level = options.level.or(scope.level()).unwrap_or(default_level);
 
         let event_id = new_event_id();
         let mut event = Map::new();
@@ -538,19 +646,37 @@ impl Client {
             json!(format_timestamp(SystemTime::now())),
         );
         event.insert("platform".into(), json!("native"));
-        event.insert(
-            "level".into(),
-            json!(options.level.unwrap_or(default_level).as_str()),
-        );
+        event.insert("level".into(), json!(level.as_str()));
         event.insert(
             "server_name".into(),
             json!(truncate(&server_name(), MAX_FIELD_LENGTH)),
         );
         event.insert("tags".into(), Value::Object(tags));
         event.insert("extra".into(), Value::Object(extra));
+        event.insert("contexts".into(), Value::Object(contexts));
         event.insert("sdk".into(), sdk_info());
-        if let Some(fingerprint) = options.fingerprint {
+        if let Some(user) = scope.user().and_then(User::to_value) {
+            event.insert("user".into(), user);
+        }
+        if !scope.breadcrumbs().is_empty() {
+            let values: Vec<Value> = scope
+                .breadcrumbs()
+                .iter()
+                .map(Breadcrumb::to_value)
+                .collect();
+            event.insert("breadcrumbs".into(), json!({"values": values}));
+        }
+        if let Some(transaction) = scope.transaction() {
+            event.insert(
+                "transaction".into(),
+                json!(truncate(transaction, MAX_FIELD_LENGTH)),
+            );
+        }
+        if let Some(fingerprint) = fingerprint {
             event.insert("fingerprint".into(), json!(fingerprint));
+        }
+        if let Some(request) = scope.request() {
+            event.insert("request".into(), json_safe(request.clone(), 1));
         }
         if let Some(release) = self.config.release() {
             event.insert("release".into(), json!(truncate(release, MAX_FIELD_LENGTH)));
@@ -562,6 +688,66 @@ impl Client {
             );
         }
         (event_id, event)
+    }
+}
+
+#[cfg(feature = "anyhow")]
+impl Client {
+    /// Send an [`anyhow::Error`] event with its chain of causes (at most 10,
+    /// oldest cause first).
+    ///
+    /// When the error carries a captured backtrace (for example with
+    /// `RUST_LIB_BACKTRACE=1`), those frames are used instead of the capture
+    /// call site. Returns the event id, or `None` when the event was not
+    /// queued.
+    pub fn capture_anyhow(&self, error: &anyhow::Error, options: CaptureOptions) -> Option<String> {
+        guarded(|| self.send_anyhow(error, options, None))
+    }
+
+    fn send_anyhow(
+        &self,
+        error: &anyhow::Error,
+        options: CaptureOptions,
+        bound: Option<(&str, Option<&str>)>,
+    ) -> Option<String> {
+        if !self.transport.ready() {
+            return None;
+        }
+        let backtrace = error.backtrace();
+        let frames = if backtrace.status() == std::backtrace::BacktraceStatus::Captured {
+            stack::anyhow_frames(backtrace)
+        } else {
+            stack::frames(&Backtrace::force_capture(), false)
+        };
+        let text = display_text(error);
+        let mut frames = Some(frames);
+        let mut values = Vec::new();
+        for cause in error.chain().take(MAX_CHAINED_ERRORS) {
+            values.push(exception_value(
+                &debug_type_name(cause),
+                None,
+                &display_text(cause),
+                Mechanism::MANUAL,
+                frames.take().unwrap_or_default(),
+            ));
+        }
+        values.reverse();
+        let (event_id, mut event) = self.base_event(options, Level::Error, bound);
+        event.insert("exception".into(), json!({"values": values}));
+        let event_id = self.submit(event_id, event)?;
+        remember_captured(&text);
+        Some(event_id)
+    }
+}
+
+#[cfg(feature = "anyhow")]
+impl Monitor {
+    /// [`Client::capture_anyhow`] bound to this monitor and its environment.
+    pub fn capture_anyhow(&self, error: &anyhow::Error, options: CaptureOptions) -> Option<String> {
+        guarded(|| {
+            let bound = Some((self.key(), self.env()));
+            self.client().send_anyhow(error, options, bound)
+        })
     }
 }
 
@@ -690,7 +876,7 @@ fn debug_type_name<E: Debug + ?Sized>(error: &E) -> String {
     }
 }
 
-fn json_safe(value: Value, depth: usize) -> Value {
+pub(crate) fn json_safe(value: Value, depth: usize) -> Value {
     match value {
         Value::Array(_) | Value::Object(_) if depth >= MAX_EXTRA_DEPTH => {
             json!("<nested too deeply>")
@@ -706,6 +892,85 @@ fn json_safe(value: Value, depth: usize) -> Value {
             .into(),
         scalar => scalar,
     }
+}
+
+fn default_contexts() -> Map<String, Value> {
+    static DEFAULTS: OnceLock<Map<String, Value>> = OnceLock::new();
+    DEFAULTS
+        .get_or_init(|| {
+            let mut contexts = Map::new();
+            contexts.insert("os".into(), os_context());
+            contexts.insert("device".into(), json!({"arch": std::env::consts::ARCH}));
+            contexts.insert("runtime".into(), json!({"name": "rust"}));
+            contexts
+        })
+        .clone()
+}
+
+fn os_context() -> Value {
+    let mut os = Map::new();
+    os.insert("name".into(), json!(std::env::consts::OS));
+
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(release) = std::fs::read_to_string("/etc/os-release") {
+            if let Some(version) = parse_os_release(&release) {
+                os.insert(
+                    "version".into(),
+                    json!(truncate(&version, MAX_FIELD_LENGTH)),
+                );
+            }
+        }
+        if let Ok(kernel) = std::fs::read_to_string("/proc/sys/kernel/osrelease") {
+            let kernel = kernel.trim();
+            if !kernel.is_empty() {
+                os.insert(
+                    "kernel_version".into(),
+                    json!(truncate(kernel, MAX_FIELD_LENGTH)),
+                );
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(output) = std::process::Command::new("sw_vers")
+            .arg("-productVersion")
+            .output()
+        {
+            if output.status.success() {
+                let version = String::from_utf8_lossy(&output.stdout);
+                let version = version.trim();
+                if !version.is_empty() {
+                    os.insert("version".into(), json!(truncate(version, MAX_FIELD_LENGTH)));
+                }
+            }
+        }
+    }
+
+    Value::Object(os)
+}
+
+#[allow(dead_code)]
+fn parse_os_release(text: &str) -> Option<String> {
+    let mut version_id = None;
+    let mut pretty_name = None;
+    for line in text.lines() {
+        let line = line.trim();
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let value = value.trim().trim_matches(|c| c == '"' || c == '\'').trim();
+        if value.is_empty() {
+            continue;
+        }
+        match key.trim() {
+            "VERSION_ID" => version_id = Some(value.to_string()),
+            "PRETTY_NAME" => pretty_name = Some(value.to_string()),
+            _ => {}
+        }
+    }
+    version_id.or(pretty_name)
 }
 
 fn server_name() -> String {
@@ -761,5 +1026,29 @@ mod tests {
         assert!(ids
             .iter()
             .all(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())));
+    }
+
+    #[test]
+    fn parse_os_release_prefers_version_id_then_pretty_name() {
+        let ubuntu = "NAME=\"Ubuntu\"\nVERSION_ID=\"24.04\"\nPRETTY_NAME=\"Ubuntu 24.04 LTS\"\n";
+        assert_eq!(parse_os_release(ubuntu).as_deref(), Some("24.04"));
+        let arch = "NAME=\"Arch Linux\"\nPRETTY_NAME=\"Arch Linux\"\n";
+        assert_eq!(parse_os_release(arch).as_deref(), Some("Arch Linux"));
+        assert_eq!(parse_os_release(""), None);
+    }
+
+    #[test]
+    fn scope_request_slot_merges_into_event() {
+        let client = Client::new(crate::Config::new());
+        let (_, event) = crate::scope::with_scope(
+            |scope| {
+                scope.set_request(Some(json!({"method": "POST", "url": "/orders"})));
+            },
+            || client.base_event(CaptureOptions::new(), Level::Info, None),
+        );
+        assert_eq!(
+            event["request"],
+            json!({"method": "POST", "url": "/orders"})
+        );
     }
 }

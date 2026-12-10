@@ -15,10 +15,11 @@ const MAX_LINE_LENGTH: usize = 1000;
 const MAX_SOURCE_BYTES: u64 = 2 * 1024 * 1024;
 
 /// Functions that carry a panic from `panic!` to the panic hook.
-const PANIC_MACHINERY: [&str; 7] = [
+const PANIC_MACHINERY: [&str; 8] = [
     "rust_begin_unwind",
     "__rust_end_short_backtrace",
     "core::panicking::",
+    "std::panic::panic_any",
     "std::panicking::begin_panic",
     "std::panicking::panic_handler",
     "std::panicking::panic_with_hook",
@@ -41,6 +42,21 @@ pub(crate) fn frames(backtrace: &Backtrace, panic: bool) -> Vec<Value> {
     }
     let mut sources = HashMap::new();
     select(parse(&backtrace.to_string()), panic)
+        .iter()
+        .map(|frame| frame_json(frame, &mut sources))
+        .collect()
+}
+
+/// The frames of an `anyhow::Error` backtrace as event JSON, oldest call
+/// first, dropping `anyhow`, `std::backtrace`, and `?`/`From` conversion
+/// frames on top so the user site that created or contexted the error is first.
+#[cfg(feature = "anyhow")]
+pub(crate) fn anyhow_frames(backtrace: &Backtrace) -> Vec<Value> {
+    if backtrace.status() != BacktraceStatus::Captured {
+        return Vec::new();
+    }
+    let mut sources = HashMap::new();
+    select_anyhow(parse(&backtrace.to_string()))
         .iter()
         .map(|frame| frame_json(frame, &mut sources))
         .collect()
@@ -140,6 +156,43 @@ fn select(mut frames: Vec<RawFrame>, panic: bool) -> Vec<RawFrame> {
         }
     }
     if let Some(last) = own {
+        frames.drain(..=last);
+    }
+    frames.retain(|frame| !is_sdk_frame(&frame.function) && frame.function != "<unknown>");
+    frames.reverse();
+    if frames.len() > MAX_FRAMES {
+        let half = MAX_FRAMES / 2;
+        frames.drain(half..frames.len() - half);
+    }
+    frames
+}
+
+#[cfg(feature = "anyhow")]
+fn is_anyhow_machinery(function: &str) -> bool {
+    function.contains("anyhow::")
+        || function.starts_with("std::backtrace::")
+        || function.starts_with("std::sys::backtrace::")
+        || function.starts_with("std::sys_common::backtrace::")
+        || function.starts_with("std::backtrace_rs::")
+        || function.contains("core::ops::try_trait::")
+        || function.contains(" as core::convert::From<")
+        || function.contains(" as core::convert::Into<")
+        || function.starts_with("core::convert::From::")
+        || function.starts_with("core::convert::Into::")
+}
+
+#[cfg(feature = "anyhow")]
+fn select_anyhow(mut frames: Vec<RawFrame>) -> Vec<RawFrame> {
+    let mut skip = None;
+    for (index, frame) in frames.iter().enumerate() {
+        let app = in_app(&frame.function, frame.file.as_deref());
+        if is_sdk_frame(&frame.function) || (!app && is_anyhow_machinery(&frame.function)) {
+            skip = Some(index);
+        } else if app {
+            break;
+        }
+    }
+    if let Some(last) = skip {
         frames.drain(..=last);
     }
     frames.retain(|frame| !is_sdk_frame(&frame.function) && frame.function != "<unknown>");

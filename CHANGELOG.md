@@ -5,6 +5,28 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.0] - 2026-12-09
+
+### Added
+
+- Scopes for attaching contextual data to captured events: `Scope`, `User`, `Breadcrumb`,
+  `configure_scope`, `with_scope`, `add_breadcrumb`, and `ScopeFutureExt::bind_scope`
+  (`ScopeBound`) for isolating async tasks across polls without requiring a specific async
+  runtime.
+- Default `contexts.os`, `contexts.device`, and `contexts.runtime` on every captured event
+  (overridable by scope contexts of the same name).
+- Global panic capture via `Client::install_panic_hook`, chained once per process before
+  any previously installed panic hook and deduplicated with `Client::job` panic capture.
+- Optional `anyhow` Cargo feature adding `Client::capture_anyhow` and
+  `Monitor::capture_anyhow`, preserving `error.chain()` and using the error's own captured
+  backtrace when available (e.g. with `RUST_LIB_BACKTRACE=1`).
+
+### Changed
+
+- Panics inside `Client::job` are captured at level `fatal`.
+- Oversized (>900 KB) event trimming also drops breadcrumbs (oldest first) and contexts
+  before trimming stack frames.
+
 ## [3.0.0] - 2026-12-05
 
 This release adds error tracking and makes the SDK work like the Python, Ruby and JS

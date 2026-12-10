@@ -5,7 +5,7 @@ use std::panic::{self, AssertUnwindSafe};
 
 use serde_json::Value;
 
-use crate::capture::{enter_job, Failure};
+use crate::capture::{enter_job, panic_payload_message, Failure};
 use crate::http::describe;
 use crate::monitor::unix_time;
 use crate::util::{display_text, truncate};
@@ -162,11 +162,12 @@ impl Client {
                 } else {
                     "job panicked".to_string()
                 };
-                finish(State::Fail, Some(message.clone()));
+                finish(State::Fail, Some(message));
                 if capture {
+                    let event_message = panic_payload_message(payload.as_ref());
                     self.capture_job_failure(
                         Failure::Panic,
-                        &message,
+                        &event_message,
                         monitor.key(),
                         &series,
                         monitor.env(),

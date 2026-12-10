@@ -174,15 +174,97 @@ let monitor = client.monitor("import-orders");
 monitor.capture_message("Import finished with warnings", CaptureOptions::new().level(Level::Warning));
 ```
 
-`capture_error` takes any `std::error::Error` (pass a boxed or `anyhow` error as `&*err`). Both methods return the event id, or `None` if nothing was queued (for example when no ingest key is configured). The level defaults to `Error` for errors and `Info` for messages. Events include the error's `source()` chain (at most 10, oldest cause first), stack frames with five lines of source context when the source file is readable, the hostname, release, and environment. Rust errors carry no stack trace, so the frames are those of the code that called `capture_error`. Local variables are never sent. `fingerprint` takes a list of strings for custom grouping (a one-element array for a single string); omit it to use Cronitor's default grouping.
+`capture_error` takes any `std::error::Error` (pass a boxed or `anyhow` error as `&*err`). Both methods return the event id, or `None` if nothing was queued (for example when no ingest key is configured). The level defaults to `Error` for errors and `Info` for messages. Events include the error's `source()` chain (at most 10, oldest cause first), stack frames with five lines of source context when the source file is readable, default `os`/`device`/`runtime` contexts, the hostname, release, and environment. Rust errors carry no stack trace, so the frames are those of the code that called `capture_error`. Local variables are not captured because Rust stack frames carry no runtime variable information (reading them is not possible without unsafe DWARF unwinding). `fingerprint` takes a list of strings for custom grouping (a one-element array for a single string); omit it to use Cronitor's default grouping.
 
 Stack frames need debug information: build with `debug = true` or `debug = "line-tables-only"` in your release profile to get file names and line numbers.
 
 Queued events are sent by a background thread that does not outlive the process. Call `client.flush(Duration::from_secs(2))` before the process exits, for example at the end of `main` or of a serverless handler. It returns `true` when every queued event was sent in time.
 
+#### Capturing `anyhow` errors
+
+Enable the optional `anyhow` feature to capture `anyhow::Error` values directly with `Client::capture_anyhow` and `Monitor::capture_anyhow`:
+
+```toml
+[dependencies]
+cronitor-sdk = { version = "3.1", features = ["anyhow"] }
+```
+
+```rust
+use cronitor::CaptureOptions;
+
+if let Err(err) = load_orders() {
+    client.capture_anyhow(&err, CaptureOptions::new());
+}
+```
+
+`capture_anyhow` records the full `error.chain()` (oldest cause first). When the error carries a captured backtrace (for example when running with `RUST_LIB_BACKTRACE=1`), the event uses that backtrace from where the error was created or given context, stripping `anyhow` and `?`/`From` frames on top. Otherwise it falls back to the stack at the `capture_anyhow` call site.
+
+#### Scope, users, breadcrumbs and contexts
+
+Attach ambient context to captured events with the process-wide scope or isolate temporary changes with `with_scope`. Scope fields (user, tags, extra data, contexts, breadcrumbs, transaction, fingerprint and level) are merged into every captured event—including job failures and panics—with per-call `CaptureOptions` taking precedence over scope values.
+
+```rust
+use cronitor::{add_breadcrumb, configure_scope, with_scope, Breadcrumb, CaptureOptions, Level, User};
+use serde_json::json;
+
+configure_scope(|scope| {
+    scope.set_user(Some(User::new().id("42").email("ada@example.com")));
+    scope.set_tag("service", "billing");
+    scope.set_context("deployment", json!({"region": "us-east-1"}));
+    scope.set_transaction(Some("POST /checkout".into()));
+});
+
+add_breadcrumb(
+    Breadcrumb::new("Loaded cart")
+        .category("checkout")
+        .level(Level::Info)
+        .data("items", 3),
+);
+
+with_scope(
+    |scope| {
+        scope.set_tag("order_id", "ord_123");
+    },
+    || {
+        client.capture_message("Payment retried", CaptureOptions::new());
+    },
+);
+```
+
+Every event includes default `contexts.os`, `contexts.device`, and `contexts.runtime` entries; setting a scope context with the same name overrides the default. Breadcrumbs keep the newest 100 entries in oldest-first order.
+
+For async tasks, bind a `Scope` to a future with `ScopeFutureExt::bind_scope`. The bound scope is active on the polling thread for each poll, restored afterwards (including on panic), and preserves mutations made by the task across polls:
+
+```rust
+use cronitor::{add_breadcrumb, Breadcrumb, Scope, ScopeFutureExt, User};
+
+let mut scope = Scope::current();
+scope.set_user(Some(User::new().id("42")));
+scope.set_tag("request_id", "req_abc");
+
+tokio::spawn(
+    async move {
+        add_breadcrumb(Breadcrumb::new("Processing request"));
+        handle_request().await;
+    }
+    .bind_scope(scope),
+);
+```
+
+#### Global panic capture
+
+Call `client.install_panic_hook()` once at startup after creating the client to automatically capture panics across the process:
+
+```rust
+let client = cronitor::Client::from_env();
+client.install_panic_hook();
+```
+
+When any thread panics, the hook sends one `fatal` unhandled event (`mechanism.type = "panic"`) containing the panic message, stack frames starting at the panic site, and the active scope on the panicking thread (including scopes bound with `bind_scope`), then waits up to 2 seconds for the queue to flush. The hook is chained once before any previously installed panic hook, so the previous hook still runs for every panic. Calling `install_panic_hook()` again replaces the client used by the hook.
+
 #### Errors inside `Client::job`
 
-When a job returns an `Err` or panics, the `fail` ping is sent first and an unhandled error event follows, bound to the same monitor and run series. For an `Err` the event has the error's type name and `Display` text and the stack of the code that called the job; for a panic it has the panic message and the stack at the panic. The job then waits up to 2 seconds for the event to be sent, so it is not lost if the process exits right after, and returns the error or resumes the panic unchanged. Without an ingest key the job does nothing new.
+When a job returns an `Err` or panics, the `fail` ping is sent first and an unhandled error event follows, bound to the same monitor and run series. For an `Err` the event is sent at level `error` with the error's type name, `Display` text and the stack of the code that called the job; for a panic it is sent at level `fatal` with the panic message and the stack at the panic. The job then waits up to 2 seconds for the event to be sent, so it is not lost if the process exits right after, and returns the error or resumes the panic unchanged. Without an ingest key the job does nothing new.
 
 Auto-capture is on by default. Turn it off for the client or for one job:
 
@@ -197,7 +279,7 @@ An error is sent once: if the job already passed an error with the same `Display
 
 Errors and messages captured on the job's thread while it runs are bound to its monitor and run. Threads and async tasks started inside a job do not inherit this binding, so pass `.monitor(...)` and `.series(...)` explicitly to captures made there.
 
-A panic event gets its stack from a panic hook that the SDK adds the first time a job with capture runs. The hook that was installed before it still runs for every panic. If you replace the panic hook later, panic events carry the stack of the code that called the job instead.
+Panic capture uses a single process-wide panic hook installed on the first `install_panic_hook()` call or the first job with capture enabled, chained before any previously installed hook so the previous hook still runs for every panic. When `install_panic_hook()` is installed, a panic inside a job is still sent only once and remains bound to the job's monitor and run series. If you replace the panic hook later, job panic events fall back to the stack of the code that called the job.
 
 #### Managing Error Apps and Error Groups
 
