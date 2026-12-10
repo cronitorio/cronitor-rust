@@ -19,7 +19,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Map, Value};
 
-use crate::ingest::{format_timestamp, sdk_info};
+use crate::ingest::{format_timestamp, sdk_info, TRIMMED};
 use crate::stack::{self, Recorded};
 use crate::util::{display_text, truncate};
 use crate::{Client, Monitor};
@@ -44,6 +44,10 @@ const MAX_REMEMBERED_CAPTURES: usize = 1000;
 const JOB_FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
 /// Containers nested deeper than this inside one `extra` value are replaced by a note.
 const MAX_EXTRA_DEPTH: usize = 10;
+/// The server keeps the first 50 values of `extra`; one is left for `_trimmed`.
+const MAX_EXTRA_VALUES: usize = 49;
+/// The server keeps this many characters of an `extra` value.
+const MAX_EXTRA_VALUE_LENGTH: usize = 1000;
 
 /// Severity of a captured event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -130,6 +134,11 @@ impl CaptureOptions {
 
     /// Add a value to the event's `extra` data, for example a number, a
     /// string or `serde_json::json!({...})`.
+    ///
+    /// Cronitor keeps 1000 characters of a value, counting the JSON text of
+    /// a value that is not a string, and 50 values. A longer value is cut to
+    /// that and at most 49 values are sent; `extra._trimmed` then says what
+    /// was cut.
     pub fn extra(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
         self.extra.push((key.into(), value.into()));
         self
@@ -600,11 +609,7 @@ impl Client {
                 tags.insert(key.to_string(), Value::String(value));
             }
         }
-        let extra: Map<String, Value> = options
-            .extra
-            .into_iter()
-            .map(|(key, value)| (key, json_safe(value, 1)))
-            .collect();
+        let extra = bounded_extra(options.extra);
 
         let event_id = new_event_id();
         let mut event = Map::new();
@@ -767,6 +772,55 @@ fn debug_type_name<E: Debug + ?Sized>(error: &E) -> String {
     }
 }
 
+/// The `extra` of an event, cut to what the server keeps of it: 50 values
+/// of at most 1000 characters, where a value that is not text counts as its
+/// JSON text. One of the 50 is `_trimmed`, which says what was cut.
+fn bounded_extra(pairs: Vec<(String, Value)>) -> Map<String, Value> {
+    let mut extra = Map::new();
+    let (mut cut, mut left_out) = (0, 0);
+    for (key, value) in pairs {
+        if extra.len() >= MAX_EXTRA_VALUES && !extra.contains_key(&key) {
+            left_out += 1;
+            continue;
+        }
+        let (value, was_cut) = bounded_extra_value(json_safe(value, 1));
+        cut += usize::from(was_cut);
+        extra.insert(key, value);
+    }
+    let plural = |count: usize| if count == 1 { "" } else { "s" };
+    let mut notes = Vec::new();
+    if cut > 0 {
+        notes.push(format!(
+            "{cut} extra value{} cut to {MAX_EXTRA_VALUE_LENGTH} characters",
+            plural(cut)
+        ));
+    }
+    if left_out > 0 {
+        notes.push(format!(
+            "{left_out} extra value{} left out: at most {MAX_EXTRA_VALUES} are sent",
+            plural(left_out)
+        ));
+    }
+    if !notes.is_empty() {
+        extra.insert(TRIMMED.into(), Value::String(notes.join("; ")));
+    }
+    extra
+}
+
+/// `value` when the server keeps all of it, else the part it keeps. True
+/// when it was cut.
+fn bounded_extra_value(value: Value) -> (Value, bool) {
+    let text = match &value {
+        Value::String(text) => text.clone(),
+        Value::Array(_) | Value::Object(_) => value.to_string(),
+        _ => return (value, false),
+    };
+    match text.char_indices().nth(MAX_EXTRA_VALUE_LENGTH) {
+        Some((end, _)) => (Value::String(text[..end].to_string()), true),
+        None => (value, false),
+    }
+}
+
 fn json_safe(value: Value, depth: usize) -> Value {
     match value {
         Value::Array(_) | Value::Object(_) if depth >= MAX_EXTRA_DEPTH => {
@@ -820,6 +874,44 @@ mod tests {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             f.write_str(self.0)
         }
+    }
+
+    #[test]
+    fn extra_is_cut_to_what_the_server_keeps_and_says_so() {
+        let untouched = bounded_extra(vec![
+            ("batch".to_string(), json!(42)),
+            ("mount".to_string(), json!({"path": "/var"})),
+            ("note".to_string(), json!("x".repeat(1000))),
+        ]);
+        assert_eq!(
+            Value::Object(untouched),
+            json!({"batch": 42, "mount": {"path": "/var"}, "note": "x".repeat(1000)})
+        );
+
+        let list: Vec<u32> = (0..500).collect();
+        let cut = bounded_extra(vec![
+            ("text".to_string(), json!("\u{e9}".repeat(1001))),
+            ("list".to_string(), json!(list)),
+            ("small".to_string(), json!(true)),
+        ]);
+        assert_eq!(cut["text"], "\u{e9}".repeat(1000));
+        // a value that is not text is kept as the start of its JSON text,
+        // which is what the server would keep of it
+        let text = cut["list"].as_str().expect("JSON text");
+        assert_eq!(text.chars().count(), 1000);
+        assert!(text.starts_with("[0,1,2,3,"), "{text}");
+        assert_eq!(cut["small"], true);
+        assert_eq!(cut["_trimmed"], "2 extra values cut to 1000 characters");
+
+        let many = (0..60).map(|i| (format!("key{i:02}"), json!(i))).collect();
+        let kept = bounded_extra(many);
+        assert_eq!(kept.len(), 50, "49 values and the note");
+        assert_eq!(kept["key48"], 48);
+        assert!(!kept.contains_key("key49"));
+        assert_eq!(
+            kept["_trimmed"],
+            "11 extra values left out: at most 49 are sent"
+        );
     }
 
     #[test]

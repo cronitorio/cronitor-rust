@@ -69,6 +69,13 @@ old group stops receiving events and can be resolved.
   names, files, source lines) on the background thread that sends it. In 3.0.0 the first
   `capture_error` of a process blocked its caller for 130 to 440 ms while the process
   read its own debug information; it now returns in under a millisecond.
+- Events are trimmed to what Cronitor stores: 240 KB of JSON and 170 KB compressed, where
+  3.0.0 trimmed at 900 KB. Between the two sizes the server removed all of `extra` from
+  an event without a trace. An oversized event loses its source context first, then
+  `extra`, then all but the last 20 frames, and `extra._trimmed` says so.
+- An `extra` value is cut to the 1000 characters that Cronitor keeps of it (a value that
+  is not a string is kept as the start of its JSON text), and at most 49 values are sent.
+  `extra._trimmed` says how many values were cut or left out.
 
 ### Fixed
 

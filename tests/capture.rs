@@ -207,11 +207,20 @@ fn huge_and_hostile_values_are_capped_and_the_event_stays_under_one_megabyte() {
         "<nested too deeply>"
     );
 
+    // 3 MB of `extra` in one value: the server keeps 1000 characters of a value
     let trimmed = &envelopes[1].event;
+    assert_eq!(chars(&trimmed["extra"]["blob"]), 1000);
     assert_eq!(
-        trimmed["extra"],
-        json!({"_trimmed": "extra dropped: event over 900 KB"})
+        trimmed["extra"]["_trimmed"],
+        "1 extra value cut to 1000 characters"
     );
+    for envelope in &envelopes {
+        assert!(
+            envelope.event_bytes <= 240 * 1024,
+            "{} bytes",
+            envelope.event_bytes
+        );
+    }
 }
 
 #[test]

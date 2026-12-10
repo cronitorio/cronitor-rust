@@ -25,8 +25,16 @@ use crate::Config;
 pub(crate) const SDK_NAME: &str = "cronitor-rust";
 pub(crate) const SDK_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// The server drops event items over 1 MB; larger events are trimmed to this.
-pub(crate) const MAX_EVENT_BYTES: usize = 900 * 1024;
+/// Larger events are trimmed to this. The server stores at most 256 KiB of
+/// an event and drops `extra`, among other things, from a larger one without
+/// a trace; trimmed here, the event says what it lost.
+pub(crate) const MAX_EVENT_BYTES: usize = 240 * 1024;
+/// The compressed size that events are trimmed to. The server passes an
+/// envelope on as it is when its compressed body fits one message of its
+/// queue, about 180 KiB; a larger one is rebuilt there and loses `extra`.
+const MAX_COMPRESSED_BYTES: usize = 170 * 1024;
+/// The key in `extra` that says what was cut from an event.
+pub(crate) const TRIMMED: &str = "_trimmed";
 const TRIMMED_FRAMES: usize = 20;
 const MAX_RETRY_AFTER: f64 = 60.0;
 const MAX_QUEUE_SIZE: usize = 1000;
@@ -143,16 +151,24 @@ fn with_stack(mut event: Value, stack: Option<Recorded>) -> Value {
     event
 }
 
-/// The event as JSON, trimmed to at most [`MAX_EVENT_BYTES`] when possible.
+/// The event as JSON, trimmed to what the server takes whole when possible:
+/// at most [`MAX_EVENT_BYTES`], and at most [`MAX_COMPRESSED_BYTES`] when
+/// compressed.
 ///
 /// An oversized event loses, until it fits: every frame's source context,
 /// then `extra`, then all but the last 20 frames of each exception.
-/// `extra._trimmed` says what was dropped.
+/// `extra._trimmed` says what was dropped, after what it said before.
 pub(crate) fn event_bytes(mut event: Value) -> Option<Vec<u8>> {
     let mut payload = serde_json::to_vec(&event).ok()?;
-    if payload.len() <= MAX_EVENT_BYTES {
+    let Some(mut limit) = limit_exceeded(&payload) else {
         return Some(payload);
-    }
+    };
+    let earlier = event
+        .get("extra")
+        .and_then(|extra| extra.get(TRIMMED))
+        .and_then(Value::as_str)
+        .map(|note| format!("{note}; "))
+        .unwrap_or_default();
     let trims: [(&str, Trim); 3] = [
         ("source context dropped", drop_source_context),
         ("extra dropped", drop_extra),
@@ -164,24 +180,41 @@ pub(crate) fn event_bytes(mut event: Value) -> Option<Vec<u8>> {
             continue;
         }
         dropped.push(note);
-        let note = format!(
-            "{}: event over {} KB",
-            dropped.join("; "),
-            MAX_EVENT_BYTES / 1024
-        );
+        // dropping `extra` drops what its note said was cut from it
+        let earlier = match note {
+            "source context dropped" => earlier.as_str(),
+            _ => "",
+        };
+        let note = format!("{earlier}{}: {limit}", dropped.join("; "));
         if let Some(event) = event.as_object_mut() {
             let extra = event.entry("extra").or_insert_with(|| json!({}));
             if !extra.is_object() {
                 *extra = json!({});
             }
-            extra["_trimmed"] = Value::String(note);
+            extra[TRIMMED] = Value::String(note);
         }
         payload = serde_json::to_vec(&event).ok()?;
-        if payload.len() <= MAX_EVENT_BYTES {
-            break;
+        match limit_exceeded(&payload) {
+            Some(still) => limit = still,
+            None => break,
         }
     }
     Some(payload)
+}
+
+/// Which of the server's two limits an event of this JSON is over, if any.
+fn limit_exceeded(payload: &[u8]) -> Option<&'static str> {
+    if payload.len() > MAX_EVENT_BYTES {
+        return Some("event over 240 KB");
+    }
+    // it cannot be larger compressed than it is, give or take a few bytes
+    if payload.len() <= MAX_COMPRESSED_BYTES - 1024 {
+        return None;
+    }
+    match gzip(payload) {
+        Some(body) if body.len() <= MAX_COMPRESSED_BYTES - 1024 => None,
+        _ => Some("event over 170 KB compressed"),
+    }
 }
 
 /// Removes part of an event; false when there was nothing to remove.
@@ -218,7 +251,7 @@ fn drop_source_context(event: &mut Value) -> bool {
 
 fn drop_extra(event: &mut Value) -> bool {
     match event.get_mut("extra").and_then(Value::as_object_mut) {
-        Some(extra) if extra.keys().any(|key| key != "_trimmed") => {
+        Some(extra) if extra.keys().any(|key| key != TRIMMED) => {
             *extra = Map::new();
             true
         }
@@ -725,6 +758,54 @@ mod tests {
         assert_eq!(trimmed(original.clone()), original);
     }
 
+    /// Text that gzip cannot make much smaller.
+    fn noise(length: usize) -> String {
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut text = String::with_capacity(length);
+        while text.len() < length {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            // printable ASCII that JSON does not escape
+            let letter = b'#' + (state >> 40) as u8 % 57;
+            text.push(char::from(letter));
+        }
+        text
+    }
+
+    #[test]
+    fn an_event_is_trimmed_to_what_the_server_stores_and_to_one_queue_message() {
+        // under both limits: 200 KB of JSON that compresses to nearly nothing
+        let original = event(3, 10, 200 * 1024);
+        assert_eq!(trimmed(original.clone()), original);
+
+        // over 240 KiB of JSON, the server's stored payload would lose `extra`
+        let out = trimmed(event(30, 5_000, 10));
+        assert_eq!(out["extra"]["blob"], "e".repeat(10));
+        assert_eq!(
+            out["extra"]["_trimmed"],
+            "source context dropped: event over 240 KB"
+        );
+
+        // under 240 KiB of JSON but over 170 KiB compressed: more than one queue message
+        let mut noisy = event(3, 10, 10);
+        noisy["extra"]["earlier"] = json!("kept");
+        noisy["extra"]["_trimmed"] = json!("1 extra value cut to 1000 characters");
+        let frames = &mut noisy["exception"]["values"][1]["stacktrace"]["frames"];
+        frames[0]["pre_context"] = json!([noise(230 * 1024)]);
+        let bytes = serde_json::to_vec(&noisy).unwrap();
+        assert!(bytes.len() < MAX_EVENT_BYTES);
+        assert!(gzip(&bytes).unwrap().len() > MAX_COMPRESSED_BYTES);
+        let out = trimmed(noisy);
+        assert_eq!(out["extra"]["earlier"], "kept");
+        assert_eq!(
+            out["extra"]["_trimmed"],
+            "1 extra value cut to 1000 characters; source context dropped: event over 170 KB compressed"
+        );
+        let bytes = serde_json::to_vec(&out).unwrap();
+        assert!(gzip(&bytes).unwrap().len() <= MAX_COMPRESSED_BYTES);
+    }
+
     #[test]
     fn an_oversized_event_loses_source_context_then_extra_then_frames() {
         let out = trimmed(event(30, 20_000, 10));
@@ -735,13 +816,13 @@ mod tests {
         assert_eq!(out["extra"]["blob"], "e".repeat(10));
         assert_eq!(
             out["extra"]["_trimmed"],
-            "source context dropped: event over 900 KB"
+            "source context dropped: event over 240 KB"
         );
 
         let out = trimmed(event(30, 20_000, 3_000_000));
         assert_eq!(
             out["extra"],
-            json!({"_trimmed": "source context dropped; extra dropped: event over 900 KB"})
+            json!({"_trimmed": "source context dropped; extra dropped: event over 240 KB"})
         );
 
         let mut huge = event(100, 10, 10);
@@ -749,7 +830,7 @@ mod tests {
             .as_array_mut()
             .unwrap()
         {
-            frame["function"] = Value::String("f".repeat(20_000));
+            frame["function"] = Value::String("f".repeat(9_000));
         }
         let out = trimmed(huge);
         let kept = out["exception"]["values"][1]["stacktrace"]["frames"]
@@ -758,7 +839,7 @@ mod tests {
         assert_eq!(kept.len(), 20);
         assert_eq!(
             out["extra"]["_trimmed"],
-            "source context dropped; extra dropped; frames cut to the last 20 per exception: event over 900 KB"
+            "source context dropped; extra dropped; frames cut to the last 20 per exception: event over 240 KB"
         );
     }
 
