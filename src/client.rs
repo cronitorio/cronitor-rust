@@ -15,7 +15,7 @@ use crate::{Config, Monitor};
 pub const DEFAULT_PING_BASE_URL: &str = "https://ingest.monitor.io/p";
 
 /// Default base URL for the Monitor API.
-pub const DEFAULT_MONITOR_API_URL: &str = "https://cronitor.io/api/monitors";
+pub const DEFAULT_MONITOR_API_URL: &str = "https://monitor.io/api/monitors";
 
 /// Entry point to the SDK: holds the [`Config`] and the API base URLs.
 ///
@@ -86,7 +86,7 @@ impl Client {
         Self::new(Config::from_env())
     }
 
-    /// Override the Monitor API base URL (default `https://cronitor.io/api/monitors`).
+    /// Override the Monitor API base URL (default `https://monitor.io/api/monitors`).
     /// Error App and error group calls go to the sibling paths `error-apps`
     /// and `errors` of this URL.
     pub fn with_monitor_api_url(mut self, url: impl Into<String>) -> Self {

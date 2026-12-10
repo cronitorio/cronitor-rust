@@ -869,7 +869,7 @@ The ingest key is the bare key of an Error App, not a URL or a DSN. Pings are se
 
 `Client::from_env()` (or `Client::default()`) reads all of them; `Config::new()` starts empty and ignores the environment. Every setting can be read back with the getters on `Config` (`client.config().api_key()` etc.).
 
-The Monitor API base URL can be overridden, for example to point unit tests at a local HTTP server. Error App and error group calls go to the sibling paths `error-apps` and `errors`:
+The Monitor API base URL defaults to `https://monitor.io/api/monitors`; calls to the REST API go to that one host and are not sent to another when it does not answer. It can be overridden, for example to point unit tests at a local HTTP server. Error App and error group calls go to the sibling paths `error-apps` and `errors`:
 
 ```rust
 use cronitor::{Client, Config};

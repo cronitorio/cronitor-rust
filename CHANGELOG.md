@@ -25,6 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `DEFAULT_PING_BASE_URL` is `https://ingest.monitor.io/p`. EU accounts set the ingest URL to
   `https://eu.ingest.monitor.io`; `https://eu.cronitor.link` still works and is treated the
   same.
+- The default REST API base URL (`DEFAULT_MONITOR_API_URL`) is
+  `https://monitor.io/api/monitors`; it was `https://cronitor.io/api/monitors`. Paths and
+  authentication are the same, and `Client::with_monitor_api_url` still overrides it. REST
+  calls go to that one host, with the retries they had.
 - A ping that gets no connection to one of Cronitor's hosts is no longer retried on that
   host: it goes to the next host at once, and it fails when none of them answers, after one
   request to each. Retries of `5xx` responses, and all retries of a ping to any other ingest
