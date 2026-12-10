@@ -155,19 +155,12 @@ impl Client {
                 Err(err)
             }
             Err(payload) => {
-                let message = if let Some(s) = payload.downcast_ref::<&str>() {
-                    (*s).to_string()
-                } else if let Some(s) = payload.downcast_ref::<String>() {
-                    s.clone()
-                } else {
-                    "job panicked".to_string()
-                };
-                finish(State::Fail, Some(message));
+                let message = panic_payload_message(payload.as_ref(), true);
+                finish(State::Fail, Some(message.clone()));
                 if capture {
-                    let event_message = panic_payload_message(payload.as_ref());
                     self.capture_job_failure(
                         Failure::Panic,
-                        &event_message,
+                        &message,
                         monitor.key(),
                         &series,
                         monitor.env(),

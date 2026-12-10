@@ -134,19 +134,23 @@ pub(crate) fn event_bytes(mut event: Value) -> Option<Vec<u8>> {
     if payload.len() <= MAX_EVENT_BYTES {
         return Some(payload);
     }
-    let trims: [(&str, Trim); 5] = [
+    let trims: [(&str, Trim); 7] = [
         ("source context dropped", drop_source_context),
         ("extra dropped", drop_extra),
-        ("breadcrumbs dropped", drop_breadcrumbs),
+        ("breadcrumbs dropped", drop_breadcrumbs_if_sufficient),
         ("contexts dropped", drop_contexts),
+        ("breadcrumbs dropped", drop_breadcrumbs_if_sufficient),
         ("frames cut to the last 20 per exception", keep_last_frames),
+        ("breadcrumbs dropped", drop_breadcrumbs_any),
     ];
     let mut dropped: Vec<&str> = Vec::new();
     for (note, trim) in trims {
         if !trim(&mut event) {
             continue;
         }
-        dropped.push(note);
+        if !dropped.contains(&note) {
+            dropped.push(note);
+        }
         let note = format!(
             "{}: event over {} KB",
             dropped.join("; "),
@@ -209,7 +213,17 @@ fn drop_extra(event: &mut Value) -> bool {
     }
 }
 
-fn drop_breadcrumbs(event: &mut Value) -> bool {
+const DEFAULT_CONTEXTS: [&str; 3] = ["os", "device", "runtime"];
+
+fn drop_breadcrumbs_if_sufficient(event: &mut Value) -> bool {
+    drop_breadcrumbs(event, true)
+}
+
+fn drop_breadcrumbs_any(event: &mut Value) -> bool {
+    drop_breadcrumbs(event, false)
+}
+
+fn drop_breadcrumbs(event: &mut Value, require_sufficient: bool) -> bool {
     let current_len = serde_json::to_vec(event).map(|v| v.len()).unwrap_or(0);
     let Some(values) = event
         .get_mut("breadcrumbs")
@@ -236,6 +250,9 @@ fn drop_breadcrumbs(event: &mut Value) -> bool {
             break;
         }
     }
+    if require_sufficient && freed < needed {
+        return false;
+    }
     values.drain(..drop_count);
     if values.is_empty() {
         if let Some(obj) = event.as_object_mut() {
@@ -246,9 +263,61 @@ fn drop_breadcrumbs(event: &mut Value) -> bool {
 }
 
 fn drop_contexts(event: &mut Value) -> bool {
-    event
-        .as_object_mut()
-        .is_some_and(|obj| obj.remove("contexts").is_some())
+    let current_len = serde_json::to_vec(event).map(|v| v.len()).unwrap_or(0);
+    let Some(contexts) = event.get_mut("contexts").and_then(Value::as_object_mut) else {
+        return false;
+    };
+    if contexts.is_empty() {
+        if let Some(obj) = event.as_object_mut() {
+            obj.remove("contexts");
+        }
+        return false;
+    }
+    let target = MAX_EVENT_BYTES.saturating_sub(256);
+    let needed = current_len.saturating_sub(target);
+
+    let mut non_default: Vec<(String, usize)> = Vec::new();
+    let mut defaults: Vec<(String, usize)> = Vec::new();
+    for (key, value) in contexts.iter() {
+        let bytes = key.len() + 4 + serde_json::to_vec(value).map(|v| v.len()).unwrap_or(0);
+        if DEFAULT_CONTEXTS.contains(&key.as_str()) {
+            defaults.push((key.clone(), bytes));
+        } else {
+            non_default.push((key.clone(), bytes));
+        }
+    }
+    non_default.sort_by_key(|entry| std::cmp::Reverse(entry.1));
+    defaults.sort_by_key(|entry| std::cmp::Reverse(entry.1));
+
+    let mut freed = 0usize;
+    let mut dropped = false;
+    for (key, bytes) in non_default {
+        contexts.remove(&key);
+        freed += bytes;
+        dropped = true;
+        if freed >= needed {
+            break;
+        }
+    }
+    if freed < needed {
+        let default_total: usize = defaults.iter().map(|(_, bytes)| *bytes).sum();
+        if freed + default_total >= needed {
+            for (key, bytes) in defaults {
+                contexts.remove(&key);
+                freed += bytes;
+                dropped = true;
+                if freed >= needed {
+                    break;
+                }
+            }
+        }
+    }
+    if contexts.is_empty() {
+        if let Some(obj) = event.as_object_mut() {
+            obj.remove("contexts");
+        }
+    }
+    dropped
 }
 
 fn keep_last_frames(event: &mut Value) -> bool {
@@ -345,10 +414,18 @@ impl Transport {
         self.configured
     }
 
+    /// True when credentials are valid, without logging.
+    pub(crate) fn is_ready(&self) -> bool {
+        self.credentials.is_some()
+    }
+
     /// True when events can be sent. Says once why not.
     pub(crate) fn ready(&self) -> bool {
         if self.credentials.is_some() {
             return true;
+        }
+        if crate::capture::in_panic_hook() {
+            return false;
         }
         if !self.configured {
             if !self.reported_missing_key.swap(true, Ordering::Relaxed) {
@@ -383,7 +460,7 @@ impl Transport {
             Ok(()) => true,
             Err(TrySendError::Full(_)) => {
                 let dropped = self.dropped.fetch_add(1, Ordering::Relaxed) + 1;
-                if dropped == 1 || dropped % 1000 == 0 {
+                if !crate::capture::in_panic_hook() && (dropped == 1 || dropped % 1000 == 0) {
                     log::warn!("Cronitor ingest queue is full, {dropped} event(s) dropped so far.");
                 }
                 false
@@ -426,7 +503,11 @@ impl Transport {
                 thread::Builder::new()
                     .name("cronitor-ingest".to_string())
                     .spawn(move || worker.run(receiver))
-                    .map_err(|err| log::warn!("Cronitor could not start its ingest thread: {err}"))
+                    .map_err(|err| {
+                        if !crate::capture::in_panic_hook() {
+                            log::warn!("Cronitor could not start its ingest thread: {err}");
+                        }
+                    })
                     .ok()?;
                 Some(sender)
             })
@@ -766,6 +847,22 @@ mod tests {
                 .len(),
             30
         );
+
+        let mut big_ctx_small_crumbs = event(5, 10, 10);
+        big_ctx_small_crumbs["breadcrumbs"] =
+            json!({"values": [{"message": "small-1"}, {"message": "small-2"}]});
+        big_ctx_small_crumbs["contexts"] = json!({
+            "os": {"name": "linux"},
+            "device": {"arch": "x86_64"},
+            "runtime": {"name": "rust"},
+            "huge": "c".repeat(1_200_000),
+        });
+        let out = trimmed(big_ctx_small_crumbs);
+        assert_eq!(out["breadcrumbs"]["values"].as_array().unwrap().len(), 2);
+        assert!(out["contexts"].get("huge").is_none());
+        assert_eq!(out["contexts"]["os"]["name"], "linux");
+        assert_eq!(out["contexts"]["device"]["arch"], "x86_64");
+        assert_eq!(out["contexts"]["runtime"]["name"], "rust");
     }
 
     #[test]

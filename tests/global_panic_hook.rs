@@ -8,9 +8,33 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
 
-use cronitor::{Client, Config, Scope, ScopeFutureExt, User};
+use cronitor::{
+    configure_scope, with_scope, CaptureOptions, Client, Config, Level, Scope, ScopeFutureExt, User,
+};
 use httpmock::prelude::*;
 use serde_json::json;
+
+#[derive(Debug)]
+struct Plain(&'static str);
+
+impl std::fmt::Display for Plain {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for Plain {}
+
+#[derive(Debug)]
+struct PanickingDisplay;
+
+impl std::fmt::Display for PanickingDisplay {
+    fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        panic!("display boom");
+    }
+}
+
+impl std::error::Error for PanickingDisplay {}
 
 struct NoopWake;
 
@@ -59,10 +83,12 @@ fn global_panic_hook_sends_one_fatal_event_with_scope_and_dedupes_with_job() {
     );
     client1.install_panic_hook();
 
-    // 1. Panic inside a bind_scope future sends one fatal event carrying the bound scope.
+    // 1. Panic inside a bind_scope future sends one fatal event carrying the bound scope,
+    //    even when the scope sets a lower level.
     let mut scope = Scope::default();
     scope.set_user(Some(User::new().id("req-user")));
     scope.set_tag("route", "/checkout");
+    scope.set_level(Some(Level::Info));
     let mut fut = Box::pin(PanicInPoll.bind_scope(scope));
     let waker = Waker::from(Arc::new(NoopWake));
     let mut cx = Context::from_waker(&waker);
@@ -149,4 +175,77 @@ fn global_panic_hook_sends_one_fatal_event_with_scope_and_dedupes_with_job() {
         events2[0]["exception"]["values"][0]["value"],
         "for client 2"
     );
+
+    // 4. Re-installing after another library replaces the hook re-arms it without double-sending.
+    panic::set_hook(Box::new(|_| {}));
+    let uncaptured = panic::catch_unwind(AssertUnwindSafe(|| panic!("while hook replaced")));
+    assert!(uncaptured.is_err());
+    assert_eq!(common::events(key2).len(), 1);
+
+    client2.install_panic_hook();
+    client2.install_panic_hook();
+    let rearmed = panic::catch_unwind(AssertUnwindSafe(|| panic!("after rearm")));
+    assert!(rearmed.is_err());
+    let events2 = common::events(key2);
+    assert_eq!(events2.len(), 2);
+    assert_eq!(events2[1]["exception"]["values"][0]["value"], "after rearm");
+
+    // 5. capture_error + panic with the same text in a job sends only the captured error.
+    let deduped = panic::catch_unwind(AssertUnwindSafe(|| {
+        client2.job::<(), String, _>("dedup-job", || {
+            client2.capture_error(&Plain("same-job-error"), CaptureOptions::new());
+            panic!("same-job-error")
+        })
+    }));
+    assert!(deduped.is_err());
+    let same_text: Vec<_> = common::events(key2)
+        .into_iter()
+        .filter(|e| e["exception"]["values"][0]["value"] == "same-job-error")
+        .collect();
+    assert_eq!(same_text.len(), 1);
+    assert_eq!(same_text[0]["exception"]["values"][0]["type"], "Plain");
+
+    // 6. Non-string job panic keeps "job panicked" value and sends once.
+    let non_str = panic::catch_unwind(AssertUnwindSafe(|| {
+        client2.job::<(), String, _>("any-job", || {
+            panic::panic_any(42u8);
+        })
+    }));
+    assert!(non_str.is_err());
+    let any_events: Vec<_> = common::events(key2)
+        .into_iter()
+        .filter(|e| e["tags"]["cronitor.monitor"] == "any-job")
+        .collect();
+    assert_eq!(any_events.len(), 1);
+    assert_eq!(
+        any_events[0]["exception"]["values"][0]["value"],
+        "job panicked"
+    );
+
+    // 7. A panic inside a captured error's Display (caught by the SDK) does not emit a fatal panic event.
+    let count_before = common::events(key2).len();
+    client2
+        .capture_error(&PanickingDisplay, CaptureOptions::new())
+        .unwrap();
+    assert!(client2.flush(std::time::Duration::from_secs(5)));
+    let events_after = common::events(key2);
+    assert_eq!(events_after.len(), count_before + 1);
+    assert_eq!(
+        events_after.last().unwrap()["exception"]["values"][0]["mechanism"]["handled"],
+        true
+    );
+
+    // 8. Panic inside configure_scope still snapshots the pre-closure scope.
+    let in_cfg = panic::catch_unwind(AssertUnwindSafe(|| {
+        with_scope(
+            |s| s.set_tag("before_panic", "yes"),
+            || configure_scope(|_| panic!("boom-in-configure")),
+        );
+    }));
+    assert!(in_cfg.is_err());
+    let cfg_event = common::events(key2)
+        .into_iter()
+        .find(|e| e["exception"]["values"][0]["value"] == "boom-in-configure")
+        .expect("panic inside configure_scope captured");
+    assert_eq!(cfg_event["tags"]["before_panic"], "yes");
 }

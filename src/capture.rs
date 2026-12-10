@@ -12,7 +12,7 @@ use std::fmt::{self, Debug, Display, Write};
 use std::hash::{BuildHasher, Hash, Hasher};
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, Once, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -21,7 +21,7 @@ use serde_json::{json, Map, Value};
 use crate::ingest::{format_timestamp, sdk_info};
 use crate::scope::{Breadcrumb, Scope, User};
 use crate::stack;
-use crate::util::{display_text, truncate};
+use crate::util::{display_text, in_sdk_formatting, truncate, with_sdk_formatting};
 use crate::{Client, Monitor};
 
 const MONITOR_TAG: &str = "cronitor.monitor";
@@ -164,16 +164,28 @@ struct JobFrame {
 }
 
 static PANIC_CLIENT: OnceLock<Mutex<Option<Client>>> = OnceLock::new();
+static ACTIVE_HOOK: OnceLock<Mutex<Option<Weak<()>>>> = OnceLock::new();
 
 fn panic_client() -> &'static Mutex<Option<Client>> {
     PANIC_CLIENT.get_or_init(|| Mutex::new(None))
+}
+
+fn active_hook() -> &'static Mutex<Option<Weak<()>>> {
+    ACTIVE_HOOK.get_or_init(|| Mutex::new(None))
 }
 
 thread_local! {
     static JOBS: RefCell<Vec<JobFrame>> = const { RefCell::new(Vec::new()) };
     /// The stack of the latest panic on this thread, recorded by the panic hook.
     static PANIC_STACK: RefCell<Option<Backtrace>> = const { RefCell::new(None) };
+    /// True while our panic hook is executing `on_panic`; suppresses SDK logging.
     static IN_PANIC_HOOK: Cell<bool> = const { Cell::new(false) };
+    /// True while an outer copy of our panic hook is handling the current panic.
+    static PANIC_HANDLED: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(crate) fn in_panic_hook() -> bool {
+    IN_PANIC_HOOK.try_with(Cell::get).unwrap_or(false)
 }
 
 /// Marks a job as running on this thread until it is dropped.
@@ -190,7 +202,7 @@ pub(crate) fn enter_job(
     capture_panics: bool,
 ) -> JobGuard {
     if capture_panics {
-        ensure_panic_hook();
+        ensure_panic_hook(false);
     }
     take_panic_stack();
     let frame = JobFrame {
@@ -218,82 +230,108 @@ impl Drop for JobGuard {
     }
 }
 
-/// Chain a single process-wide panic hook before the previously installed hook.
-/// Handles both global panic capture (when a client is installed) and stack
-/// recording for panicking jobs.
-fn ensure_panic_hook() {
-    static INSTALL: Once = Once::new();
+/// Chain our panic hook before the previously installed hook.
+///
+/// With `force`, always chain again (used by explicit `install_panic_hook` so
+/// it re-arms even if user code replaced or wrapped the hook). Without `force`,
+/// chain only when no installed copy of our hook is still alive.
+fn ensure_panic_hook(force: bool) {
     if thread::panicking() {
         return;
     }
-    INSTALL.call_once(|| {
-        let previous = panic::take_hook();
-        panic::set_hook(Box::new(move |info| {
-            let reentered = IN_PANIC_HOOK
-                .try_with(|flag| flag.replace(true))
-                .unwrap_or(true);
-            if !reentered {
-                struct Reset;
-                impl Drop for Reset {
-                    fn drop(&mut self) {
-                        let _ = IN_PANIC_HOOK.try_with(|flag| flag.set(false));
-                    }
+    let mut slot = active_hook().lock().unwrap_or_else(|e| e.into_inner());
+    if !force && slot.as_ref().and_then(Weak::upgrade).is_some() {
+        return;
+    }
+    let token = Arc::new(());
+    *slot = Some(Arc::downgrade(&token));
+    let previous = panic::take_hook();
+    panic::set_hook(Box::new(move |info| {
+        let _keep_alive = &token;
+        let already_handled = PANIC_HANDLED
+            .try_with(|flag| flag.replace(true))
+            .unwrap_or(true);
+        struct ResetHandled(bool);
+        impl Drop for ResetHandled {
+            fn drop(&mut self) {
+                if !self.0 {
+                    let _ = PANIC_HANDLED.try_with(|flag| flag.set(false));
                 }
-                let _reset = Reset;
-                let _ = panic::catch_unwind(AssertUnwindSafe(|| {
-                    on_panic(info.payload());
-                }));
             }
-            previous(info);
-        }));
-    });
+        }
+        let _reset_handled = ResetHandled(already_handled);
+        if !already_handled {
+            struct ResetInHook;
+            impl Drop for ResetInHook {
+                fn drop(&mut self) {
+                    let _ = IN_PANIC_HOOK.try_with(|flag| flag.set(false));
+                }
+            }
+            let _ = IN_PANIC_HOOK.try_with(|flag| flag.set(true));
+            let _reset_in_hook = ResetInHook;
+            // Panicking inside a panic hook aborts the process even under
+            // catch_unwind, so `on_panic` must not invoke user code or `log::*`.
+            on_panic(info.payload());
+        }
+        previous(info);
+    }));
 }
 
-pub(crate) fn panic_payload_message(payload: &(dyn std::any::Any + Send)) -> String {
+pub(crate) fn panic_payload_message(payload: &(dyn std::any::Any + Send), in_job: bool) -> String {
     if let Some(s) = payload.downcast_ref::<&str>() {
         (*s).to_string()
     } else if let Some(s) = payload.downcast_ref::<String>() {
         s.clone()
+    } else if in_job {
+        "job panicked".to_string()
     } else {
         "Box<dyn Any>".to_string()
     }
 }
 
 fn on_panic(payload: &(dyn std::any::Any + Send)) {
+    if in_sdk_formatting() {
+        return;
+    }
     let client = panic_client()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
-    let job_wants_stack = JOBS
+    let (in_job, job_wants_stack) = JOBS
         .try_with(|jobs| {
             jobs.try_borrow()
                 .ok()
-                .is_some_and(|jobs| jobs.iter().any(|job| job.capture_panics))
+                .map(|jobs| (!jobs.is_empty(), jobs.iter().any(|job| job.capture_panics)))
+                .unwrap_or((false, false))
         })
-        .unwrap_or(false);
+        .unwrap_or((false, false));
     if client.is_none() && !job_wants_stack {
         return;
     }
     let backtrace = Backtrace::force_capture();
     let mut sent = false;
     if let Some(client) = client {
-        if client.transport.ready() {
-            let message = panic_payload_message(payload);
-            let frames = stack::frames(&backtrace, true);
-            let values = [exception_value(
-                "panic",
-                None,
-                &message,
-                Mechanism::PANIC,
-                frames,
-            )];
-            let (event_id, mut event) =
-                client.base_event(CaptureOptions::new(), Level::Fatal, None);
-            event.insert("exception".into(), json!({"values": values}));
-            if client.submit(event_id, event).is_some() {
-                remember_captured(&message);
-                sent = true;
+        if client.transport.is_ready() {
+            let message = panic_payload_message(payload, in_job);
+            if captured_in_job(&message) {
                 client.transport.flush(JOB_FLUSH_TIMEOUT);
+            } else {
+                let frames = stack::frames(&backtrace, true);
+                let values = [exception_value(
+                    "panic",
+                    None,
+                    &message,
+                    Mechanism::PANIC,
+                    frames,
+                )];
+                let (event_id, mut event) =
+                    client.base_event(CaptureOptions::new(), Level::Fatal, None, false);
+                event.insert("exception".into(), json!({"values": values}));
+                if client.submit(event_id, event).is_some() {
+                    remember_captured(&message);
+                    sent = true;
+                    client.transport.flush(JOB_FLUSH_TIMEOUT);
+                }
             }
         }
     }
@@ -406,12 +444,13 @@ pub(crate) enum Failure {
 impl Client {
     /// Install a process-wide panic hook that captures panics with this client.
     ///
-    /// The hook is chained once per process before the previously installed
-    /// hook, so the previous hook still runs for every panic. Calling this
-    /// method again with another client replaces the client used by the hook.
+    /// The hook is chained before the previously installed hook, so the
+    /// previous hook still runs for every panic. Calling this method again
+    /// replaces the client used by the hook and re-arms the hook if another
+    /// library replaced it, without double-sending when chained.
     pub fn install_panic_hook(&self) {
         *panic_client().lock().unwrap_or_else(|e| e.into_inner()) = Some(self.clone());
-        ensure_panic_hook();
+        ensure_panic_hook(true);
     }
 
     /// Send an error event with its chain of [`source`](StdError::source)
@@ -467,7 +506,7 @@ impl Client {
             cause = error.source();
         }
         values.reverse();
-        let (event_id, mut event) = self.base_event(options, Level::Error, bound);
+        let (event_id, mut event) = self.base_event(options, Level::Error, bound, true);
         event.insert("exception".into(), json!({"values": values}));
         let event_id = self.submit(event_id, event)?;
         remember_captured(&text);
@@ -512,7 +551,7 @@ impl Client {
             let values = [exception_value(name, module, text, Mechanism::JOB, frames)];
             let options = CaptureOptions::new().series(series);
             let (event_id, mut event) =
-                self.base_event(options, default_level, Some((monitor, env)));
+                self.base_event(options, default_level, Some((monitor, env)), false);
             event.insert("exception".into(), json!({"values": values}));
             let event_id = self.submit(event_id, event)?;
             remember_captured(text);
@@ -555,7 +594,7 @@ impl Client {
         if !self.transport.ready() {
             return None;
         }
-        let (event_id, mut event) = self.base_event(options, Level::Info, bound);
+        let (event_id, mut event) = self.base_event(options, Level::Info, bound, true);
         event.insert(
             "message".into(),
             json!({"formatted": truncate(message, MAX_MESSAGE_LENGTH)}),
@@ -576,6 +615,7 @@ impl Client {
         options: CaptureOptions,
         default_level: Level,
         bound: Option<(&str, Option<&str>)>,
+        apply_scope_level: bool,
     ) -> (String, Map<String, Value>) {
         let scope = Scope::current();
         let tag = |name: &str| {
@@ -601,6 +641,7 @@ impl Client {
         let scope_tags = scope
             .tags()
             .iter()
+            .filter(|(key, _)| key.as_str() != MONITOR_TAG && key.as_str() != SERIES_TAG)
             .map(|(key, value)| (key.clone(), value.clone()));
         for (key, value) in bindings.chain(options.tags).chain(scope_tags) {
             let key = truncate(&key, MAX_TAG_KEY_LENGTH);
@@ -636,7 +677,12 @@ impl Client {
             })
         });
 
-        let level = options.level.or(scope.level()).unwrap_or(default_level);
+        let scope_level = if apply_scope_level {
+            scope.level()
+        } else {
+            None
+        };
+        let level = options.level.or(scope_level).unwrap_or(default_level);
 
         let event_id = new_event_id();
         let mut event = Map::new();
@@ -723,16 +769,18 @@ impl Client {
         let mut frames = Some(frames);
         let mut values = Vec::new();
         for cause in error.chain().take(MAX_CHAINED_ERRORS) {
+            let value = display_text(cause);
+            let name = anyhow_type_name(cause, &value);
             values.push(exception_value(
-                &debug_type_name(cause),
+                &name,
                 None,
-                &display_text(cause),
+                &value,
                 Mechanism::MANUAL,
                 frames.take().unwrap_or_default(),
             ));
         }
         values.reverse();
-        let (event_id, mut event) = self.base_event(options, Level::Error, bound);
+        let (event_id, mut event) = self.base_event(options, Level::Error, bound, true);
         event.insert("exception".into(), json!({"values": values}));
         let event_id = self.submit(event_id, event)?;
         remember_captured(&text);
@@ -846,34 +894,72 @@ fn split_type_name(full: &str) -> (Option<&str>, &str) {
     }
 }
 
-/// The first word of an error's `Debug` form, which for a derived `Debug` is
-/// the name of the type or of the enum variant. `Error` when there is none.
-fn debug_type_name<E: Debug + ?Sized>(error: &E) -> String {
-    /// Keeps the start of the output and stops the formatting after it.
-    struct Start(String);
+/// Capture up to `max_bytes` of `error`'s `Debug` output without letting panics
+/// escape or trigger the global panic hook.
+fn debug_prefix<E: Debug + ?Sized>(error: &E, max_bytes: usize) -> (String, bool) {
+    struct Bounded {
+        buf: String,
+        max_bytes: usize,
+        truncated: bool,
+    }
 
-    impl Write for Start {
+    impl Write for Bounded {
         fn write_str(&mut self, text: &str) -> fmt::Result {
-            self.0.push_str(truncate(text, 2 * MAX_TYPE_LENGTH));
-            if self.0.len() > 2 * MAX_TYPE_LENGTH {
+            let remaining = self.max_bytes.saturating_sub(self.buf.len());
+            if text.len() > remaining {
+                let mut end = remaining;
+                while end > 0 && !text.is_char_boundary(end) {
+                    end -= 1;
+                }
+                self.buf.push_str(&text[..end]);
+                self.truncated = true;
                 return Err(fmt::Error);
             }
+            self.buf.push_str(text);
             Ok(())
         }
     }
 
-    let mut start = Start(String::new());
-    let _ = panic::catch_unwind(AssertUnwindSafe(|| {
-        let _ = write!(start, "{error:?}");
-    }));
-    let end = start
-        .0
+    let mut out = Bounded {
+        buf: String::new(),
+        max_bytes,
+        truncated: false,
+    };
+    with_sdk_formatting(|| {
+        let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+            let _ = write!(out, "{error:?}");
+        }));
+    });
+    (out.buf, out.truncated)
+}
+
+fn leading_type_word(text: &str) -> String {
+    let end = text
         .find(|c: char| !(c.is_alphanumeric() || c == '_'))
-        .unwrap_or(start.0.len());
-    match &start.0[..end] {
+        .unwrap_or(text.len());
+    match &text[..end] {
         "" => "Error".to_string(),
         name => name.to_string(),
     }
+}
+
+/// The first word of an error's `Debug` form, which for a derived `Debug` is
+/// the name of the type or of the enum variant. `Error` when there is none.
+fn debug_type_name<E: Debug + ?Sized>(error: &E) -> String {
+    let (prefix, _) = debug_prefix(error, 2 * MAX_TYPE_LENGTH);
+    leading_type_word(&prefix)
+}
+
+/// Like [`debug_type_name`], but returns `"Error"` when `Debug` matches
+/// `Display` (such as display-only `anyhow` context strings).
+#[cfg(feature = "anyhow")]
+fn anyhow_type_name<E: Debug + ?Sized>(error: &E, display: &str) -> String {
+    let limit = display.len().max(2 * MAX_TYPE_LENGTH);
+    let (debug, truncated) = debug_prefix(error, limit);
+    if !truncated && debug == display {
+        return "Error".to_string();
+    }
+    leading_type_word(&debug)
 }
 
 pub(crate) fn json_safe(value: Value, depth: usize) -> Value {
@@ -934,21 +1020,25 @@ fn os_context() -> Value {
 
     #[cfg(target_os = "macos")]
     {
-        if let Ok(output) = std::process::Command::new("sw_vers")
-            .arg("-productVersion")
-            .output()
+        if let Ok(plist) =
+            std::fs::read_to_string("/System/Library/CoreServices/SystemVersion.plist")
         {
-            if output.status.success() {
-                let version = String::from_utf8_lossy(&output.stdout);
-                let version = version.trim();
-                if !version.is_empty() {
-                    os.insert("version".into(), json!(truncate(version, MAX_FIELD_LENGTH)));
-                }
+            if let Some(version) = parse_macos_product_version(&plist) {
+                os.insert("version".into(), json!(truncate(version, MAX_FIELD_LENGTH)));
             }
         }
     }
 
     Value::Object(os)
+}
+
+#[allow(dead_code)]
+fn parse_macos_product_version(plist: &str) -> Option<&str> {
+    let (_, after_key) = plist.split_once("<key>ProductVersion</key>")?;
+    let (_, after_open) = after_key.split_once("<string>")?;
+    let (value, _) = after_open.split_once("</string>")?;
+    let value = value.trim();
+    (!value.is_empty()).then_some(value)
 }
 
 #[allow(dead_code)]
@@ -1038,13 +1128,26 @@ mod tests {
     }
 
     #[test]
+    fn parse_macos_product_version_extracts_version_string() {
+        let plist = "\
+<dict>
+\t<key>ProductName</key>
+\t<string>macOS</string>
+\t<key>ProductVersion</key>
+\t<string>15.3.1</string>
+</dict>";
+        assert_eq!(parse_macos_product_version(plist), Some("15.3.1"));
+        assert_eq!(parse_macos_product_version("<dict></dict>"), None);
+    }
+
+    #[test]
     fn scope_request_slot_merges_into_event() {
         let client = Client::new(crate::Config::new());
         let (_, event) = crate::scope::with_scope(
             |scope| {
                 scope.set_request(Some(json!({"method": "POST", "url": "/orders"})));
             },
-            || client.base_event(CaptureOptions::new(), Level::Info, None),
+            || client.base_event(CaptureOptions::new(), Level::Info, None, true),
         );
         assert_eq!(
             event["request"],

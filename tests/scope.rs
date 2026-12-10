@@ -39,6 +39,7 @@ fn scope_merge_precedence_default_contexts_and_breadcrumbs() {
         scope.set_tag("removed", "gone");
         scope.remove_tag("removed");
         scope.set_tag("cronitor.monitor", "scope-monitor");
+        scope.set_tag("cronitor.series", "scope-series");
         scope.set_extra("k", "scope");
         scope.set_extra("scope_extra", 1);
         scope.set_context("runtime", json!({"name": "custom-rust", "version": "1"}));
@@ -108,7 +109,8 @@ fn scope_merge_precedence_default_contexts_and_breadcrumbs() {
     assert_eq!(base["tags"]["shared"], "from-scope");
     assert_eq!(base["tags"]["scope_only"], "yes");
     assert!(base["tags"].get("removed").is_none());
-    assert_eq!(base["tags"]["cronitor.monitor"], "scope-monitor");
+    assert!(base["tags"].get("cronitor.monitor").is_none());
+    assert!(base["tags"].get("cronitor.series").is_none());
     assert_eq!(base["extra"], json!({"k": "scope", "scope_extra": 1}));
     assert_eq!(base["transaction"], "GET /items");
     assert_eq!(base["fingerprint"], json!(["scope-fp"]));
@@ -133,6 +135,7 @@ fn scope_merge_precedence_default_contexts_and_breadcrumbs() {
     let overridden = &events[1];
     assert_eq!(overridden["level"], "error");
     assert_eq!(overridden["tags"]["cronitor.monitor"], "call-monitor");
+    assert!(overridden["tags"].get("cronitor.series").is_none());
     assert_eq!(overridden["tags"]["shared"], "from-call");
     assert_eq!(overridden["tags"]["scope_only"], "yes");
     assert_eq!(overridden["extra"], json!({"k": "call", "scope_extra": 1}));
@@ -272,4 +275,42 @@ fn bind_scope_isolates_two_interleaved_futures_and_restores_on_panic() {
     assert_eq!(ev_after["message"]["formatted"], "after-panic");
     assert!(ev_after["tags"].get("leaked").is_none());
     assert!(ev_after["tags"].get("req").is_none());
+}
+
+#[test]
+fn configure_scope_keeps_nested_writes_and_visible_scope_during_captures() {
+    let key = "20000000000000000000000000000003";
+    let server = MockServer::start();
+    common::collect_envelopes(&server, "/e", 200);
+    let client = client_for(&server, key);
+
+    with_scope(
+        |s| s.set_user(Some(User::new().id("bound-user"))),
+        || {
+            configure_scope(|s| {
+                s.set_tag("outer", "1");
+                add_breadcrumb(Breadcrumb::new("nested-crumb"));
+                configure_scope(|inner| inner.set_tag("nested", "2"));
+                client
+                    .capture_message("inside-configure", CaptureOptions::new())
+                    .unwrap();
+            });
+            client
+                .capture_message("after-configure", CaptureOptions::new())
+                .unwrap();
+        },
+    );
+
+    assert!(client.flush(FLUSH));
+    let events = common::events(key);
+    assert_eq!(events.len(), 2);
+
+    assert_eq!(events[0]["user"]["id"], "bound-user");
+    assert_eq!(events[1]["user"]["id"], "bound-user");
+    assert_eq!(events[1]["tags"]["outer"], "1");
+    assert_eq!(events[1]["tags"]["nested"], "2");
+    assert_eq!(
+        events[1]["breadcrumbs"]["values"][0]["message"],
+        "nested-crumb"
+    );
 }

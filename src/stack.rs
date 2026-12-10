@@ -167,18 +167,24 @@ fn select(mut frames: Vec<RawFrame>, panic: bool) -> Vec<RawFrame> {
     frames
 }
 
+fn is_anyhow_frame(function: &str) -> bool {
+    let path = function.trim_start_matches('<');
+    path.starts_with("anyhow::") || function.contains(" as anyhow::")
+}
+
 #[cfg(feature = "anyhow")]
 fn is_anyhow_machinery(function: &str) -> bool {
-    function.contains("anyhow::")
-        || function.starts_with("std::backtrace::")
-        || function.starts_with("std::sys::backtrace::")
-        || function.starts_with("std::sys_common::backtrace::")
-        || function.starts_with("std::backtrace_rs::")
+    let path = function.trim_start_matches('<');
+    is_anyhow_frame(function)
+        || path.starts_with("std::backtrace::")
+        || path.starts_with("std::sys::backtrace::")
+        || path.starts_with("std::sys_common::backtrace::")
+        || path.starts_with("std::backtrace_rs::")
         || function.contains("core::ops::try_trait::")
         || function.contains(" as core::convert::From<")
         || function.contains(" as core::convert::Into<")
-        || function.starts_with("core::convert::From::")
-        || function.starts_with("core::convert::Into::")
+        || path.starts_with("core::convert::From::")
+        || path.starts_with("core::convert::Into::")
 }
 
 #[cfg(feature = "anyhow")]
@@ -186,7 +192,10 @@ fn select_anyhow(mut frames: Vec<RawFrame>) -> Vec<RawFrame> {
     let mut skip = None;
     for (index, frame) in frames.iter().enumerate() {
         let app = in_app(&frame.function, frame.file.as_deref());
-        if is_sdk_frame(&frame.function) || (!app && is_anyhow_machinery(&frame.function)) {
+        if is_sdk_frame(&frame.function)
+            || is_anyhow_frame(&frame.function)
+            || (!app && is_anyhow_machinery(&frame.function))
+        {
             skip = Some(index);
         } else if app {
             break;
@@ -213,11 +222,17 @@ fn in_app(function: &str, file: Option<&str>) -> bool {
             "/rustc/",
             "/.cargo/registry/",
             "/.cargo/git/",
+            "/cargo/registry/",
+            "/cargo/git/",
+            "/registry/src/index.crates.io-",
             "/rustlib/src/rust/",
         ];
         if library.iter().any(|part| file.contains(part)) {
             return false;
         }
+    }
+    if is_anyhow_frame(function) {
+        return false;
     }
     let path = function
         .trim_start_matches(['<', '&'])
@@ -235,7 +250,12 @@ fn short_filename(path: &str) -> &str {
     if let Some(rest) = path.strip_prefix("/rustc/") {
         return rest.split_once('/').map_or(path, |(_, library)| library);
     }
-    for marker in ["/.cargo/registry/src/", "\\.cargo\\registry\\src\\"] {
+    for marker in [
+        "/.cargo/registry/src/",
+        "\\.cargo\\registry\\src\\",
+        "/cargo/registry/src/",
+        "\\cargo\\registry\\src\\",
+    ] {
         if let Some((_, rest)) = path.split_once(marker) {
             return rest
                 .split_once(['/', '\\'])
@@ -451,6 +471,19 @@ mod tests {
             Some("src/job.rs")
         ));
         assert!(!in_app("serde_json::de::from_str", Some(registry)));
+        assert!(!in_app(
+            "anyhow::error::<impl anyhow::Error>::msg",
+            Some("/usr/local/cargo/registry/src/index.crates.io-6f17d22bba15001f/anyhow-1.0.105/src/error.rs")
+        ));
+        assert!(!in_app("anyhow::error::<impl anyhow::Error>::msg", None));
+        assert!(!in_app(
+            "<E as anyhow::context::ext::StdError>::ext_context",
+            None
+        ));
+        assert!(!in_app(
+            "dep::f",
+            Some("/usr/local/cargo/git/checkouts/dep-123/src/lib.rs")
+        ));
         assert!(!in_app("core::option::unwrap_failed", Some(rustc)));
         assert!(!in_app("<core::option::Option<u8>>::unwrap", None));
         assert!(!in_app(
@@ -511,5 +544,22 @@ mod tests {
         assert_eq!(context(&lines, 8).unwrap().2, Vec::<&str>::new());
         assert!(context(&lines, 0).is_none());
         assert!(context(&lines, 9).is_none());
+    }
+
+    #[cfg(feature = "anyhow")]
+    #[test]
+    fn select_anyhow_trims_backtrace_and_anyhow_frames_without_debuginfo() {
+        let text = "\
+   0: <std::backtrace::Backtrace>::create
+   1: anyhow::error::<impl core::convert::From<E> for anyhow::Error>::from
+   2: <E as anyhow::context::ext::StdError>::ext_context
+   3: myapp::load_orders
+   4: myapp::main
+";
+        let functions: Vec<String> = select_anyhow(parse(text))
+            .into_iter()
+            .map(|f| f.function)
+            .collect();
+        assert_eq!(functions, ["myapp::main", "myapp::load_orders"]);
     }
 }

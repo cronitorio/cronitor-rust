@@ -15,17 +15,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   runtime.
 - Default `contexts.os`, `contexts.device`, and `contexts.runtime` on every captured event
   (overridable by scope contexts of the same name).
-- Global panic capture via `Client::install_panic_hook`, chained once per process before
-  any previously installed panic hook and deduplicated with `Client::job` panic capture.
+- Global panic capture via `Client::install_panic_hook`, chained before any previously
+  installed panic hook, re-armable if another library replaces the hook, and deduplicated
+  with `Client::job` panic capture.
 - Optional `anyhow` Cargo feature adding `Client::capture_anyhow` and
   `Monitor::capture_anyhow`, preserving `error.chain()` and using the error's own captured
   backtrace when available (e.g. with `RUST_LIB_BACKTRACE=1`).
 
 ### Changed
 
-- Panics inside `Client::job` are captured at level `fatal`.
-- Oversized (>900 KB) event trimming also drops breadcrumbs (oldest first) and contexts
-  before trimming stack frames.
+- Panics inside `Client::job` are captured at level `fatal` (keeping the `"job panicked"`
+  value for non-string payloads).
+- Oversized (>900 KB) event trimming also drops breadcrumbs (oldest first, skipped when
+  dropping them cannot reach the limit) and contexts (largest non-default contexts before
+  default `os`/`device`/`runtime`) before trimming stack frames.
 
 ## [3.0.0] - 2026-12-05
 

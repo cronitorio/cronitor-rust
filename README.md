@@ -201,31 +201,34 @@ if let Err(err) = load_orders() {
 
 #### Scope, users, breadcrumbs and contexts
 
-Attach ambient context to captured events with the process-wide scope or isolate temporary changes with `with_scope`. Scope fields (user, tags, extra data, contexts, breadcrumbs, transaction, fingerprint and level) are merged into every captured event—including job failures and panics—with per-call `CaptureOptions` taking precedence over scope values.
+Attach ambient context to captured events with the process-wide scope or isolate temporary changes with `with_scope`. Scope fields (user, tags, extra data, contexts, breadcrumbs, transaction, fingerprint and level) are merged into every captured event—including job failures and panics—with per-call `CaptureOptions` taking precedence over scope values. Scope `level` applies only to handled events (unhandled panics and job failures keep their own severity), and reserved `cronitor.monitor`/`cronitor.series` tags on a scope are ignored.
+
+Outside `with_scope` or `bind_scope`, `configure_scope` modifies the **process-wide** base scope shared by all threads. Use `configure_scope` at startup for process-wide defaults; for per-request or per-task data (such as users, transactions, or request IDs in a multi-threaded server), use `with_scope` (sync) or `bind_scope` (async).
 
 ```rust
 use cronitor::{add_breadcrumb, configure_scope, with_scope, Breadcrumb, CaptureOptions, Level, User};
 use serde_json::json;
 
+// Process-wide defaults (shared across all threads)
 configure_scope(|scope| {
-    scope.set_user(Some(User::new().id("42").email("ada@example.com")));
     scope.set_tag("service", "billing");
     scope.set_context("deployment", json!({"region": "us-east-1"}));
-    scope.set_transaction(Some("POST /checkout".into()));
 });
 
-add_breadcrumb(
-    Breadcrumb::new("Loaded cart")
-        .category("checkout")
-        .level(Level::Info)
-        .data("items", 3),
-);
-
+// Per-request / per-task isolation on the current thread
 with_scope(
     |scope| {
+        scope.set_user(Some(User::new().id("42").email("ada@example.com")));
+        scope.set_transaction(Some("POST /checkout".into()));
         scope.set_tag("order_id", "ord_123");
     },
     || {
+        add_breadcrumb(
+            Breadcrumb::new("Loaded cart")
+                .category("checkout")
+                .level(Level::Info)
+                .data("items", 3),
+        );
         client.capture_message("Payment retried", CaptureOptions::new());
     },
 );
@@ -260,7 +263,7 @@ let client = cronitor::Client::from_env();
 client.install_panic_hook();
 ```
 
-When any thread panics, the hook sends one `fatal` unhandled event (`mechanism.type = "panic"`) containing the panic message, stack frames starting at the panic site, and the active scope on the panicking thread (including scopes bound with `bind_scope`), then waits up to 2 seconds for the queue to flush. The hook is chained once before any previously installed panic hook, so the previous hook still runs for every panic. Calling `install_panic_hook()` again replaces the client used by the hook.
+When any thread panics, the hook sends one `fatal` unhandled event (`mechanism.type = "panic"`) containing the panic message, stack frames starting at the panic site, and the active scope on the panicking thread (including scopes bound with `bind_scope`), then waits up to 2 seconds for the queue to flush. The hook is chained before any previously installed panic hook, so the previous hook still runs for every panic. Calling `install_panic_hook()` again replaces the client used by the hook and re-arms it if another library replaced the panic hook, without double-sending.
 
 #### Errors inside `Client::job`
 
@@ -279,7 +282,7 @@ An error is sent once: if the job already passed an error with the same `Display
 
 Errors and messages captured on the job's thread while it runs are bound to its monitor and run. Threads and async tasks started inside a job do not inherit this binding, so pass `.monitor(...)` and `.series(...)` explicitly to captures made there.
 
-Panic capture uses a single process-wide panic hook installed on the first `install_panic_hook()` call or the first job with capture enabled, chained before any previously installed hook so the previous hook still runs for every panic. When `install_panic_hook()` is installed, a panic inside a job is still sent only once and remains bound to the job's monitor and run series. If you replace the panic hook later, job panic events fall back to the stack of the code that called the job.
+Panic capture chains a process-wide panic hook before any previously installed hook so the previous hook still runs for every panic. When `install_panic_hook()` is installed, a panic inside a job is still sent only once and remains bound to the job's monitor and run series. If another library replaces the panic hook later, call `install_panic_hook()` again to re-arm it (otherwise job panic events fall back to the stack of the code that called the job).
 
 #### Managing Error Apps and Error Groups
 

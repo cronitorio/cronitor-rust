@@ -12,13 +12,15 @@ const FLUSH: Duration = Duration::from_secs(5);
 
 #[inline(never)]
 fn create_origin_error() -> anyhow::Result<()> {
-    let _: u32 = "not-a-number".parse().context("failed reading config")?;
-    Ok(())
+    let input = std::hint::black_box("not-a-number");
+    let res: anyhow::Result<u32> = input.parse().context("failed reading config");
+    let res = std::hint::black_box(res);
+    res.map(|_| ())
 }
 
 #[inline(never)]
 fn report_error(client: &Client, err: &anyhow::Error) -> Option<String> {
-    client.capture_anyhow(err, CaptureOptions::new())
+    std::hint::black_box(client.capture_anyhow(err, CaptureOptions::new()))
 }
 
 #[test]
@@ -93,4 +95,15 @@ fn capture_anyhow_uses_error_backtrace_and_chain() {
     let monitor_event = &events[1];
     assert_eq!(monitor_event["tags"]["cronitor.monitor"], "anyhow-job");
     assert_eq!(monitor_event["environment"], "staging");
+
+    // Display-only context errors (e.g. Option::context) get type "Error" rather than the first message word.
+    let missing: anyhow::Error = None::<u8>.context("value was missing").unwrap_err();
+    client
+        .capture_anyhow(&missing, CaptureOptions::new())
+        .unwrap();
+    assert!(client.flush(FLUSH));
+    let events = common::events(key);
+    let exc = &events[2]["exception"]["values"][0];
+    assert_eq!(exc["type"], "Error");
+    assert_eq!(exc["value"], "value was missing");
 }
