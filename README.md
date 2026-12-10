@@ -312,7 +312,7 @@ tokio::task::spawn_blocking(move || {
 
 #### Global panic capture
 
-Creating a client with `Client::new` (including `Client::from_env()` and `Client::default()`) installs a process-wide panic hook automatically:
+Since 3.1.0, creating a client with `Client::new` (including `Client::from_env()` and `Client::default()`) installs a process-wide panic hook by default. Turn it off with `Config::with_panic_hook(false)` (below).
 
 ```rust
 let client = cronitor::Client::from_env();
@@ -850,7 +850,7 @@ let client = Client::new(
 
 Requests are retried up to three times with exponential backoff on connection errors and `5xx` responses. Per-monitor overrides for the API key, API version and environment are available through `Monitor::with_api_key`, `Monitor::with_api_version` and `Monitor::with_env`.
 
-The SDK prints no key: `{:?}` of `Config`, `Client` and `Monitor` shows `"[redacted]"`, and errors name the host only. Its HTTP client, `ureq`, logs every request at the `DEBUG` level of the `log` facade, and those lines hold the ping URL with the API key and the ingest key in the `X-Sentry-Auth` header. Keep the `ureq` target above `DEBUG` in your logger, for example `RUST_LOG=debug,ureq=info` with `env_logger`.
+The SDK prints no key: `{:?}` of `Config`, `Client` and `Monitor` shows `"[redacted]"`, and errors name the host only. Its HTTP client, `ureq`, logs every request at the `DEBUG` level of the `log` facade. The ingest key goes in the `Authorization` header, which `ureq` hides in those lines, but the ping URL holds the API key and `ureq` prints it. Keep the `ureq` target at `INFO` or higher in your logger, for example `RUST_LOG=debug,ureq=info` with `env_logger`.
 
 ### Errors
 

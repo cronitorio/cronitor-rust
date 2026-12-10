@@ -47,12 +47,13 @@ fn capture_message_posts_a_gzipped_envelope_with_the_sentry_headers() {
     assert_eq!(envelope.headers["content-encoding"], "gzip");
     assert_eq!(envelope.headers["user-agent"], cronitor::USER_AGENT);
     assert_eq!(
-        envelope.headers["x-sentry-auth"],
+        envelope.headers["authorization"],
         format!(
             "Sentry sentry_key={key}, sentry_version=7, sentry_client=cronitor-rust/{}",
             env!("CARGO_PKG_VERSION")
         )
     );
+    assert!(!envelope.headers.contains_key("x-sentry-auth"));
     let sdk = json!({"name": "cronitor-rust", "version": env!("CARGO_PKG_VERSION")});
     assert_eq!(envelope.header["event_id"], event_id.as_str());
     assert_eq!(envelope.header["sdk"], sdk);

@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 error, so an error that 3.0.0 sent to one group goes to a new group after the upgrade. The
 old group stops receiving events and can be resolved.
 
+**A panic hook is installed by default.** From 3.1.0, `Client::new` (and
+`Client::from_env` / `Client::default`) installs a process-wide panic hook that reports
+every panic to Cronitor, before the panic hook that was there. To keep 3.0.0's behavior,
+create the client with `Config::with_panic_hook(false)`.
+
 ### Added
 
 - `Config::with_before_send`: a hook that gets every error and message event (with an
@@ -90,6 +95,9 @@ old group stops receiving events and can be resolved.
 
 ### Changed
 
+- The ingest key is sent in the `Authorization` header (`Sentry sentry_key=…`) instead of
+  `X-Sentry-Auth`. The HTTP client logs every request with its headers at `DEBUG` and hides
+  only `Authorization` and `Cookie`, so an application logging at `DEBUG` printed the key.
 - Credentials in the text of errors, messages, panics and breadcrumb messages are replaced
   with `[Filtered]` before the event is sent: `Bearer` and `Basic` tokens, URL user info,
   and `name=value` or `name: value` with the name of a credential. Cronitor removed these
