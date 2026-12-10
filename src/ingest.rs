@@ -18,6 +18,7 @@ use flate2::Compression;
 use serde_json::{json, Map, Value};
 
 use crate::http::describe_transport;
+use crate::util::with_in_sdk;
 use crate::Config;
 
 pub(crate) const SDK_NAME: &str = "cronitor-rust";
@@ -545,23 +546,25 @@ impl Worker {
     }
 
     fn run(mut self, queue: Receiver<Item>) {
-        for item in queue {
-            match item {
-                Item::Event { event_id, payload } => {
-                    let sent = panic::catch_unwind(AssertUnwindSafe(|| {
-                        self.deliver(&event_id, &payload);
-                    }));
-                    if sent.is_err() {
-                        log::warn!(
-                            "Cronitor could not send an envelope: the ingest thread panicked."
-                        );
+        with_in_sdk(|| {
+            for item in queue {
+                match item {
+                    Item::Event { event_id, payload } => {
+                        let sent = panic::catch_unwind(AssertUnwindSafe(|| {
+                            self.deliver(&event_id, &payload);
+                        }));
+                        if sent.is_err() {
+                            log::warn!(
+                                "Cronitor could not send an envelope: the ingest thread panicked."
+                            );
+                        }
+                    }
+                    Item::Flush(done) => {
+                        let _ = done.send(());
                     }
                 }
-                Item::Flush(done) => {
-                    let _ = done.send(());
-                }
             }
-        }
+        });
     }
 
     /// Send one event, or drop it while rate limited.

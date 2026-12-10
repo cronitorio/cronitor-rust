@@ -44,7 +44,7 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["r
 http = { version = "1", optional = true }
 tower-layer = { version = "0.3", optional = true }
 tower-service = { version = "0.3", optional = true }
-axum = { version = "0.8", default-features = false, features = ["matched-path", "tokio"], optional = true }
+axum = { version = "0.8", default-features = false, features = ["matched-path", "original-uri", "tokio"], optional = true }
 actix-web = { version = "4", default-features = false, optional = true }
 
 [dev-dependencies]

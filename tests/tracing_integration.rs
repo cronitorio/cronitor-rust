@@ -236,3 +236,41 @@ fn custom_event_and_breadcrumb_levels() {
     assert_eq!(crumbs[0]["level"], "debug");
     assert_eq!(crumbs[0]["message"], "debug crumb");
 }
+
+#[test]
+fn cronitor_prefixed_user_targets_and_field_caps_are_enforced() {
+    let key = "30000000000000000000000000000004";
+    let server = MockServer::start();
+    common::collect_envelopes(&server, "/e", 200);
+    let client = client_for(&server, key);
+
+    let subscriber = tracing_subscriber::registry().with(cronitor::tracing::layer(client.clone()));
+    let big = "\u{e9}".repeat(600_000);
+    cronitor::with_scope(Scope::clear, || {
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::error!(target: "cronitor", "sdk root ignored");
+            tracing::info!(target: "cronitor_worker::jobs", body = ?big, "big crumb");
+            tracing::error!(
+                target: "cronitor_worker::jobs",
+                blob = %big,
+                order = 7i64,
+                "user crate error"
+            );
+        });
+    });
+
+    assert!(client.flush(FLUSH));
+    let events = common::events(key);
+    assert_eq!(events.len(), 1);
+    let ev = &events[0];
+    assert_eq!(ev["logger"], "cronitor_worker::jobs");
+    assert_eq!(ev["extra"]["order"], 7);
+    let blob = ev["extra"]["blob"].as_str().unwrap();
+    assert!(blob.len() <= 8 * 1024);
+    assert!(blob.ends_with("..."));
+    let crumbs = ev["breadcrumbs"]["values"].as_array().unwrap();
+    assert_eq!(crumbs.len(), 1);
+    let crumb_body = crumbs[0]["data"]["body"].as_str().unwrap();
+    assert!(crumb_body.len() <= 8 * 1024);
+    assert!(crumb_body.ends_with("..."));
+}

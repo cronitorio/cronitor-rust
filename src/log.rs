@@ -9,7 +9,9 @@ use std::fmt;
 
 use serde_json::{Map, Value};
 
+use crate::capture::MAX_MESSAGE_LENGTH;
 use crate::scope::{add_breadcrumb, Breadcrumb};
+use crate::util::{format_bounded, in_sdk, is_sdk_target, with_in_sdk};
 use crate::{Client, Level};
 
 /// A [`log::Log`] wrapper that forwards records to an inner logger while
@@ -51,15 +53,17 @@ impl Logger {
 impl log::Log for Logger {
     fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
         self.inner.enabled(metadata)
-            || (!metadata.target().starts_with("cronitor") && metadata.level() <= log::Level::Info)
+            || (!in_sdk()
+                && !is_sdk_target(metadata.target())
+                && metadata.level() <= log::Level::Info)
     }
 
     fn log(&self, record: &log::Record<'_>) {
         let target = record.target();
-        if !target.starts_with("cronitor") {
-            match record.level() {
+        if !in_sdk() && !is_sdk_target(target) {
+            with_in_sdk(|| match record.level() {
                 log::Level::Error => {
-                    let message = record.args().to_string();
+                    let message = format_bounded(*record.args(), MAX_MESSAGE_LENGTH);
                     let mut extra = Map::new();
                     if let Some(file) = record.file() {
                         let location = match record.line() {
@@ -78,20 +82,20 @@ impl log::Log for Logger {
                 }
                 log::Level::Warn => {
                     add_breadcrumb(
-                        Breadcrumb::new(record.args().to_string())
+                        Breadcrumb::new(format_bounded(*record.args(), MAX_MESSAGE_LENGTH))
                             .category(target)
                             .level(Level::Warning),
                     );
                 }
                 log::Level::Info => {
                     add_breadcrumb(
-                        Breadcrumb::new(record.args().to_string())
+                        Breadcrumb::new(format_bounded(*record.args(), MAX_MESSAGE_LENGTH))
                             .category(target)
                             .level(Level::Info),
                     );
                 }
                 log::Level::Debug | log::Level::Trace => {}
-            }
+            });
         }
         self.inner.log(record);
     }

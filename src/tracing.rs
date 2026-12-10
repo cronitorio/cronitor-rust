@@ -15,11 +15,18 @@ use tracing_subscriber::layer::Context;
 use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::Layer;
 
-use crate::capture::{debug_type_name, exception_value, Mechanism, MAX_CHAINED_ERRORS};
+use crate::capture::{
+    debug_type_name, exception_value, Mechanism, MAX_CHAINED_ERRORS, MAX_MESSAGE_LENGTH,
+};
 use crate::scope::{add_breadcrumb, Breadcrumb};
 use crate::stack;
-use crate::util::display_text;
+use crate::util::{
+    debug_text_bounded, display_text_bounded, in_sdk, is_sdk_target, truncate_bytes_with_ellipsis,
+    with_in_sdk, MAX_LOG_FIELD_BYTES,
+};
 use crate::{Client, Level};
+
+const MAX_TRACING_FIELDS: usize = 50;
 
 const BREADCRUMB_ONLY_TARGETS: [&str; 3] = [
     "tower_http::catch_panic",
@@ -73,19 +80,26 @@ where
     S: Subscriber + for<'a> LookupSpan<'a>,
 {
     fn on_event(&self, event: &Event<'_>, _ctx: Context<'_, S>) {
+        if in_sdk() {
+            return;
+        }
         let meta = event.metadata();
         let target = meta.target();
-        if target.starts_with("cronitor") {
+        if is_sdk_target(target) {
             return;
         }
 
         let level = *meta.level();
         let breadcrumb_only = is_breadcrumb_only_target(target);
-        if level <= self.event_level && !breadcrumb_only {
-            self.capture_event(event);
-        } else if level <= self.breadcrumb_level || (level <= self.event_level && breadcrumb_only) {
-            record_breadcrumb(event);
-        }
+        with_in_sdk(|| {
+            if level <= self.event_level && !breadcrumb_only {
+                self.capture_event(event);
+            } else if level <= self.breadcrumb_level
+                || (level <= self.event_level && breadcrumb_only)
+            {
+                record_breadcrumb(event);
+            }
+        });
     }
 }
 
@@ -194,6 +208,7 @@ fn format_location(file: Option<&str>, line: Option<u32>) -> Option<String> {
 
 struct FieldVisitor {
     capture_error_chain: bool,
+    message: Option<String>,
     fields: Map<String, Value>,
     error_chain: Option<Vec<(String, String)>>,
 }
@@ -202,81 +217,148 @@ impl FieldVisitor {
     fn new(capture_error_chain: bool) -> Self {
         Self {
             capture_error_chain,
+            message: None,
             fields: Map::new(),
             error_chain: None,
         }
     }
 
     fn take_message(&mut self) -> Option<String> {
-        self.fields.remove("message").map(|v| match v {
-            Value::String(s) => s,
-            other => other.to_string(),
-        })
+        self.message.take()
+    }
+
+    fn field_limit(name: &str) -> usize {
+        if name == "message" {
+            MAX_MESSAGE_LENGTH
+        } else {
+            MAX_LOG_FIELD_BYTES
+        }
+    }
+
+    fn can_record(&self, name: &str) -> bool {
+        name == "message"
+            || (self.capture_error_chain && name == "error.msg")
+            || self.fields.len() < MAX_TRACING_FIELDS
+            || self.fields.contains_key(name)
+    }
+
+    fn insert_field(&mut self, name: &str, value: Value) {
+        if name == "message" {
+            self.message = Some(match value {
+                Value::String(s) => s,
+                other => other.to_string(),
+            });
+            return;
+        }
+        if self.can_record(name) {
+            self.fields.insert(name.to_string(), value);
+        }
     }
 }
 
 impl Visit for FieldVisitor {
     fn record_f64(&mut self, field: &Field, value: f64) {
+        if !self.can_record(field.name()) {
+            return;
+        }
         let json_val = Number::from_f64(value)
             .map(Value::Number)
             .unwrap_or_else(|| Value::String(value.to_string()));
-        self.fields.insert(field.name().to_string(), json_val);
+        self.insert_field(field.name(), json_val);
     }
 
     fn record_i64(&mut self, field: &Field, value: i64) {
-        self.fields
-            .insert(field.name().to_string(), Value::Number(value.into()));
+        if !self.can_record(field.name()) {
+            return;
+        }
+        self.insert_field(field.name(), Value::Number(value.into()));
     }
 
     fn record_u64(&mut self, field: &Field, value: u64) {
-        self.fields
-            .insert(field.name().to_string(), Value::Number(value.into()));
+        if !self.can_record(field.name()) {
+            return;
+        }
+        self.insert_field(field.name(), Value::Number(value.into()));
     }
 
     fn record_i128(&mut self, field: &Field, value: i128) {
+        if !self.can_record(field.name()) {
+            return;
+        }
         let json_val = i64::try_from(value)
             .map(|n| Value::Number(n.into()))
             .or_else(|_| u64::try_from(value).map(|n| Value::Number(n.into())))
             .unwrap_or_else(|_| Value::String(value.to_string()));
-        self.fields.insert(field.name().to_string(), json_val);
+        self.insert_field(field.name(), json_val);
     }
 
     fn record_u128(&mut self, field: &Field, value: u128) {
+        if !self.can_record(field.name()) {
+            return;
+        }
         let json_val = u64::try_from(value)
             .map(|n| Value::Number(n.into()))
             .unwrap_or_else(|_| Value::String(value.to_string()));
-        self.fields.insert(field.name().to_string(), json_val);
+        self.insert_field(field.name(), json_val);
     }
 
     fn record_bool(&mut self, field: &Field, value: bool) {
-        self.fields
-            .insert(field.name().to_string(), Value::Bool(value));
+        if !self.can_record(field.name()) {
+            return;
+        }
+        self.insert_field(field.name(), Value::Bool(value));
     }
 
     fn record_str(&mut self, field: &Field, value: &str) {
-        self.fields
-            .insert(field.name().to_string(), Value::String(value.to_string()));
+        if !self.can_record(field.name()) {
+            return;
+        }
+        let text = truncate_bytes_with_ellipsis(value, Self::field_limit(field.name()));
+        self.insert_field(field.name(), Value::String(text));
     }
 
     fn record_error(&mut self, field: &Field, value: &(dyn StdError + 'static)) {
         if self.capture_error_chain && field.name() == "error" && self.error_chain.is_none() {
-            let mut chain = vec![(debug_type_name(value), display_text(value))];
+            let mut chain = vec![(
+                debug_type_name(value),
+                display_text_bounded(value, MAX_LOG_FIELD_BYTES),
+            )];
             let mut cause = value.source();
             while let Some(err) = cause.filter(|_| chain.len() < MAX_CHAINED_ERRORS) {
-                chain.push((debug_type_name(err), display_text(err)));
+                chain.push((
+                    debug_type_name(err),
+                    display_text_bounded(err, MAX_LOG_FIELD_BYTES),
+                ));
                 cause = err.source();
             }
             self.error_chain = Some(chain);
-        } else {
-            self.fields
-                .insert(field.name().to_string(), Value::String(display_text(value)));
+        } else if self.can_record(field.name()) {
+            let text = display_text_bounded(value, Self::field_limit(field.name()));
+            self.insert_field(field.name(), Value::String(text));
         }
     }
 
     fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
-        self.fields.insert(
-            field.name().to_string(),
-            Value::String(format!("{value:?}")),
-        );
+        if !self.can_record(field.name()) {
+            return;
+        }
+        let text = debug_text_bounded(value, Self::field_limit(field.name()));
+        self.insert_field(field.name(), Value::String(text));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn field_visitor_caps_field_count_while_preserving_message() {
+        let mut visitor = FieldVisitor::new(true);
+        for i in 0..70 {
+            visitor.insert_field(&format!("f{i}"), Value::Number(i.into()));
+        }
+        visitor.insert_field("message", Value::String("kept".to_string()));
+        assert_eq!(visitor.fields.len(), MAX_TRACING_FIELDS);
+        assert_eq!(visitor.take_message().as_deref(), Some("kept"));
     }
 }

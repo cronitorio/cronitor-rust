@@ -2,10 +2,12 @@
 
 mod common;
 
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use cronitor::{Client, Config, Scope};
+use cronitor::{CaptureOptions, Client, Config, Level, Scope};
 use httpmock::prelude::*;
 
 const FLUSH: Duration = Duration::from_secs(5);
@@ -56,6 +58,7 @@ fn log_logger_captures_errors_adds_breadcrumbs_forwards_and_skips_cronitor() {
         log::info!(target: "app::billing", "loaded invoice {}", 7);
         log::warn!(target: "app::billing", "retrying gateway");
         log::error!(target: "cronitor::ingest", "internal sdk warning");
+        log::error!(target: "cronitor_worker::jobs", "user crate failure");
         log::error!(target: "app::billing", "charge failed: {}", "declined");
     });
 
@@ -72,10 +75,14 @@ fn log_logger_captures_errors_adds_breadcrumbs_forwards_and_skips_cronitor() {
         .any(|(lvl, target, msg)| *lvl == log::Level::Error
             && target == "app::billing"
             && msg == "charge failed: declined"));
+    drop(recorded);
 
     let events = common::events(key);
-    assert_eq!(events.len(), 1);
-    let ev = &events[0];
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0]["logger"], "cronitor_worker::jobs");
+    assert_eq!(events[0]["message"]["formatted"], "user crate failure");
+
+    let ev = &events[1];
     assert_eq!(ev["level"], "error");
     assert_eq!(ev["logger"], "app::billing");
     assert_eq!(ev["message"]["formatted"], "charge failed: declined");
@@ -93,4 +100,52 @@ fn log_logger_captures_errors_adds_breadcrumbs_forwards_and_skips_cronitor() {
     assert_eq!(crumbs[1]["category"], "app::billing");
     assert_eq!(crumbs[1]["level"], "warning");
     assert_eq!(crumbs[1]["message"], "retrying gateway");
+
+    // Transport-thread logs (e.g. rustls warnings) are forwarded to the inner
+    // logger but never recorded as process-scope breadcrumbs.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let bad_port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            let _ = stream.write_all(&[
+                0x16, 0x03, 0x03, 0x00, 0x07, 0x0b, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00,
+            ]);
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    });
+
+    cronitor::configure_scope(Scope::clear);
+    let bad_tls_client = Client::new(
+        Config::new()
+            .with_ingest_key("31000000000000000000000000000002")
+            .with_ingest_url(format!("https://127.0.0.1:{bad_port}")),
+    );
+    bad_tls_client.capture_message("trigger tls warning", CaptureOptions::new());
+    assert!(bad_tls_client.flush(FLUSH));
+
+    let probe_key = "31000000000000000000000000000003";
+    let probe = Client::new(
+        Config::new()
+            .with_ingest_key(probe_key)
+            .with_ingest_url(server.base_url()),
+    );
+    probe.capture_message(
+        "after tls failure",
+        CaptureOptions::new().level(Level::Info),
+    );
+    assert!(probe.flush(FLUSH));
+    let probe_events = common::events(probe_key);
+    assert_eq!(probe_events.len(), 1);
+    assert!(
+        probe_events[0].get("breadcrumbs").is_none(),
+        "ingest-thread logs leaked into breadcrumbs: {}",
+        probe_events[0]["breadcrumbs"]
+    );
+    assert!(forwarded
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(_, target, _)| target.starts_with("rustls")));
 }

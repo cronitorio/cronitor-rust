@@ -5,7 +5,7 @@ use serde_json::{json, Map, Value};
 
 const FILTERED: &str = "[Filtered]";
 
-const SENSITIVE_NAME_SUBSTRINGS: [&str; 13] = [
+const SENSITIVE_NAME_SUBSTRINGS: [&str; 22] = [
     "token",
     "secret",
     "password",
@@ -13,7 +13,16 @@ const SENSITIVE_NAME_SUBSTRINGS: [&str; 13] = [
     "api-key",
     "apikey",
     "api_key",
-    "auth",
+    "private-key",
+    "private_key",
+    "privatekey",
+    "access-key",
+    "access_key",
+    "accesskey",
+    "authorization",
+    "authentication",
+    "jwt",
+    "bearer",
     "session",
     "csrf",
     "xsrf",
@@ -21,9 +30,9 @@ const SENSITIVE_NAME_SUBSTRINGS: [&str; 13] = [
     "credential",
 ];
 
-const SENSITIVE_QUERY_EXACT: [&str; 4] = ["pwd", "key", "sig", "code"];
+const SENSITIVE_QUERY_EXACT: [&str; 5] = ["pwd", "key", "sig", "code", "otp"];
 
-const PII_HEADERS: [&str; 7] = [
+const PII_HEADERS: [&str; 12] = [
     "cookie",
     "set-cookie",
     "x-forwarded-for",
@@ -31,25 +40,77 @@ const PII_HEADERS: [&str; 7] = [
     "forwarded",
     "cf-connecting-ip",
     "true-client-ip",
+    "x-client-ip",
+    "x-cluster-client-ip",
+    "fastly-client-ip",
+    "x-original-forwarded-for",
+    "x-envoy-external-address",
 ];
 
-pub(crate) fn is_sensitive_header_name(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
+fn has_auth_token(lower: &str) -> bool {
+    lower.split(['-', '_', '.', ' ']).any(|part| part == "auth")
+}
+
+fn matches_sensitive_name(lower: &str) -> bool {
     SENSITIVE_NAME_SUBSTRINGS
         .iter()
         .any(|needle| lower.contains(needle))
+        || has_auth_token(lower)
+}
+
+pub(crate) fn is_sensitive_header_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    matches_sensitive_name(&lower) || lower.ends_with("-key") || lower.ends_with("_key")
 }
 
 fn is_pii_header_name(lower_name: &str) -> bool {
     PII_HEADERS.contains(&lower_name)
+        || lower_name.contains("client-ip")
+        || lower_name.contains("forwarded-for")
+        || lower_name.ends_with("-ip")
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn percent_decode_query_key(key: &str) -> String {
+    let bytes = key.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < bytes.len() => {
+                if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                    out.push((hi << 4) | lo);
+                    i += 3;
+                } else {
+                    out.push(b'%');
+                    i += 1;
+                }
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn is_sensitive_query_key(key: &str) -> bool {
-    let lower = key.to_ascii_lowercase();
-    SENSITIVE_QUERY_EXACT.contains(&lower.as_str())
-        || SENSITIVE_NAME_SUBSTRINGS
-            .iter()
-            .any(|needle| lower.contains(needle))
+    let decoded = percent_decode_query_key(key);
+    let lower = decoded.to_ascii_lowercase();
+    SENSITIVE_QUERY_EXACT.contains(&lower.as_str()) || matches_sensitive_name(&lower)
 }
 
 pub(crate) fn filter_query_string(query: &str) -> String {
@@ -106,8 +167,30 @@ fn scrub_set_cookie_header(value: &str) -> String {
     }
 }
 
-fn strip_userinfo(host: &str) -> &str {
-    host.rsplit('@').next().unwrap_or(host)
+pub(crate) fn normalize_forwarded_proto(value: &str) -> Option<&'static str> {
+    let first = value.split(',').next()?.trim();
+    if first.eq_ignore_ascii_case("https") {
+        Some("https")
+    } else if first.eq_ignore_ascii_case("http") {
+        Some("http")
+    } else {
+        None
+    }
+}
+
+pub(crate) fn sanitize_host(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim();
+    let host = match trimmed.split_once('@') {
+        Some((_, rest)) => rest,
+        None => trimmed,
+    };
+    if host.is_empty()
+        || host.contains(['/', '?', '#', '@'])
+        || host.chars().any(char::is_whitespace)
+    {
+        return None;
+    }
+    Some(host)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -124,10 +207,7 @@ pub(crate) fn build_request_json<'a, I>(
 where
     I: IntoIterator<Item = (&'a str, &'a str, bool)>,
 {
-    let host = host
-        .map(str::trim)
-        .map(strip_userinfo)
-        .filter(|h| !h.is_empty());
+    let host = host.and_then(sanitize_host);
     let url = match host {
         Some(host) => format!("{scheme}://{host}{path}"),
         None => path.to_string(),
@@ -200,12 +280,69 @@ mod tests {
     #[test]
     fn filters_sensitive_query_parameters_without_false_positives() {
         let filtered = filter_query_string(
-            "page=2&token=abc&api_key=k1&pwd=secret&key=raw&sig=s1&code=c1&monkey=ok&zipcode=94107&design=v2&access_token=at&refresh_token=rt&flag",
+            "page=2&token=abc&api_key=k1&api%5Fkey=k2&p%61ssword=pw&pwd=secret&key=raw&sig=s1&code=c1&otp=123456&laptop=ok&jwt=j1&bearer=b1&private_key=pk&access_key=ak&my+auth=a1&author=jane&monkey=ok&zipcode=94107&design=v2&access_token=at&refresh_token=rt&flag",
         );
         assert_eq!(
             filtered,
-            "page=2&token=[Filtered]&api_key=[Filtered]&pwd=[Filtered]&key=[Filtered]&sig=[Filtered]&code=[Filtered]&monkey=ok&zipcode=94107&design=v2&access_token=[Filtered]&refresh_token=[Filtered]&flag"
+            "page=2&token=[Filtered]&api_key=[Filtered]&api%5Fkey=[Filtered]&p%61ssword=[Filtered]&pwd=[Filtered]&key=[Filtered]&sig=[Filtered]&code=[Filtered]&otp=[Filtered]&laptop=ok&jwt=[Filtered]&bearer=[Filtered]&private_key=[Filtered]&access_key=[Filtered]&my+auth=[Filtered]&author=jane&monkey=ok&zipcode=94107&design=v2&access_token=[Filtered]&refresh_token=[Filtered]&flag"
         );
+    }
+
+    #[test]
+    fn validates_forwarded_proto_and_host_and_scrubs_headers() {
+        assert_eq!(normalize_forwarded_proto("HTTPS, http"), Some("https"));
+        assert_eq!(normalize_forwarded_proto("http"), Some("http"));
+        assert_eq!(normalize_forwarded_proto("javascript"), None);
+        assert_eq!(normalize_forwarded_proto("https://evil.example/#"), None);
+
+        assert_eq!(sanitize_host("user:pw@shop.test"), Some("shop.test"));
+        assert_eq!(sanitize_host("[::1]:8080"), Some("[::1]:8080"));
+        assert_eq!(sanitize_host("a@b@shop.test"), None);
+        assert_eq!(sanitize_host("evil.example/phish?"), None);
+        assert_eq!(sanitize_host("evil.example#frag"), None);
+        assert_eq!(sanitize_host("evil example"), None);
+
+        let headers = [
+            ("Proxy-Authorization", "Basic secret", false),
+            ("Ocp-Apim-Subscription-Key", "k1", false),
+            ("X_Custom_Key", "k2", false),
+            ("X-Auth-Token", "t1", false),
+            ("My_Auth", "a1", false),
+            ("X-Author", "jane", false),
+            ("X-Client-IP", "198.51.100.1", false),
+            ("X-Cluster-Client-IP", "198.51.100.2", false),
+            ("Fastly-Client-IP", "198.51.100.3", false),
+            ("X-Original-Forwarded-For", "198.51.100.4", false),
+            ("X-Envoy-External-Address", "198.51.100.5", false),
+            ("X-Custom-IP", "198.51.100.6", false),
+        ];
+        let req = build_request_json(
+            "GET",
+            "http",
+            Some("evil.example/phish?"),
+            "/items",
+            None,
+            headers,
+            None,
+            false,
+        );
+        assert_eq!(req["url"], "/items");
+        assert_eq!(req["headers"]["proxy-authorization"], "[Filtered]");
+        assert_eq!(req["headers"]["ocp-apim-subscription-key"], "[Filtered]");
+        assert_eq!(req["headers"]["x_custom_key"], "[Filtered]");
+        assert_eq!(req["headers"]["x-auth-token"], "[Filtered]");
+        assert_eq!(req["headers"]["my_auth"], "[Filtered]");
+        assert_eq!(req["headers"]["x-author"], "jane");
+        for dropped in [
+            "x-client-ip",
+            "x-cluster-client-ip",
+            "fastly-client-ip",
+            "x-original-forwarded-for",
+            "x-envoy-external-address",
+            "x-custom-ip",
+        ] {
+            assert!(req["headers"].get(dropped).is_none(), "{dropped} leaked");
+        }
     }
 
     #[test]

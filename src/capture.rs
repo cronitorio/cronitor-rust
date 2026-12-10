@@ -21,7 +21,7 @@ use serde_json::{json, Map, Value};
 use crate::ingest::{format_timestamp, sdk_info};
 use crate::scope::{Breadcrumb, Scope, User};
 use crate::stack;
-use crate::util::{display_text, in_sdk_formatting, truncate, with_sdk_formatting};
+use crate::util::{display_text, in_sdk_formatting, truncate, with_in_sdk, with_sdk_formatting};
 use crate::{Client, Monitor};
 
 const MONITOR_TAG: &str = "cronitor.monitor";
@@ -287,6 +287,10 @@ pub(crate) fn panic_payload_message(payload: &(dyn std::any::Any + Send), in_job
 }
 
 fn on_panic(payload: &(dyn std::any::Any + Send)) {
+    with_in_sdk(|| on_panic_inner(payload));
+}
+
+fn on_panic_inner(payload: &(dyn std::any::Any + Send)) {
     if in_sdk_formatting() {
         return;
     }
@@ -877,9 +881,11 @@ impl Monitor {
 
 /// Run a capture so that a panic inside it never reaches the application.
 fn guarded(capture: impl FnOnce() -> Option<String>) -> Option<String> {
-    panic::catch_unwind(AssertUnwindSafe(capture)).unwrap_or_else(|_| {
-        log::warn!("Cronitor could not capture an event: the capture panicked.");
-        None
+    with_in_sdk(|| {
+        panic::catch_unwind(AssertUnwindSafe(capture)).unwrap_or_else(|_| {
+            log::warn!("Cronitor could not capture an event: the capture panicked.");
+            None
+        })
     })
 }
 

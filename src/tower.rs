@@ -13,7 +13,7 @@ use http::Request;
 use tower_layer::Layer;
 use tower_service::Service;
 
-use crate::request::build_request_json;
+use crate::request::{build_request_json, normalize_forwarded_proto, sanitize_host};
 use crate::scope::{run_with_scope, Scope, ScopeBound, ScopeFutureExt};
 use crate::Client;
 
@@ -70,17 +70,15 @@ where
 
 fn build_request_scope<B>(req: &Request<B>, send_default_pii: bool) -> Scope {
     let mut scope = Scope::current();
+    let uri = request_uri(req);
 
-    let scheme = req
-        .uri()
+    let scheme = uri
         .scheme_str()
         .or_else(|| {
             req.headers()
                 .get("x-forwarded-proto")
                 .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.split(',').next())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
+                .and_then(normalize_forwarded_proto)
         })
         .unwrap_or("http");
 
@@ -88,9 +86,8 @@ fn build_request_scope<B>(req: &Request<B>, send_default_pii: bool) -> Scope {
         .headers()
         .get(http::header::HOST)
         .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| req.uri().authority().map(|a| a.as_str()));
+        .and_then(sanitize_host)
+        .or_else(|| uri.authority().map(|a| a.as_str()).and_then(sanitize_host));
 
     let client_ip = extract_client_ip(req);
     let headers = req
@@ -102,8 +99,8 @@ fn build_request_scope<B>(req: &Request<B>, send_default_pii: bool) -> Scope {
         req.method().as_str(),
         scheme,
         host,
-        req.uri().path(),
-        req.uri().query(),
+        uri.path(),
+        uri.query(),
         headers,
         client_ip.as_deref(),
         send_default_pii,
@@ -117,6 +114,15 @@ fn build_request_scope<B>(req: &Request<B>, send_default_pii: bool) -> Scope {
     }
 
     scope
+}
+
+fn request_uri<B>(req: &Request<B>) -> &http::Uri {
+    #[cfg(feature = "axum")]
+    if let Some(original) = req.extensions().get::<axum::extract::OriginalUri>() {
+        return &original.0;
+    }
+
+    req.uri()
 }
 
 fn extract_client_ip<B>(req: &Request<B>) -> Option<String> {

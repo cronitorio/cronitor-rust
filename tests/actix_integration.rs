@@ -8,8 +8,9 @@ use std::net::SocketAddr;
 use std::panic::{self, AssertUnwindSafe};
 use std::time::Duration;
 
+use actix_web::http::StatusCode;
 use actix_web::test::{call_service, init_service, TestRequest};
-use actix_web::{web, App, Error as ActixError, HttpResponse};
+use actix_web::{web, App, Error as ActixError, HttpResponse, ResponseError};
 use cronitor::{configure_scope, CaptureOptions, Client, Config, Scope, User};
 use httpmock::prelude::*;
 use serde_json::json;
@@ -238,5 +239,73 @@ fn actix_with_send_default_pii_sends_cookies_remote_addr_and_user_ip() {
             ev["user"],
             json!({"id": "u-42", "ip_address": "203.0.113.88"})
         );
+    });
+}
+
+#[derive(Debug)]
+enum CustomAppError {
+    Storage(StorageFailure),
+}
+
+impl fmt::Display for CustomAppError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("app storage failed")
+    }
+}
+
+impl StdError for CustomAppError {
+    fn source(&self) -> Option<&(dyn StdError + 'static)> {
+        match self {
+            CustomAppError::Storage(err) => Some(err),
+        }
+    }
+}
+
+impl ResponseError for CustomAppError {
+    fn status_code(&self) -> StatusCode {
+        StatusCode::INTERNAL_SERVER_ERROR
+    }
+}
+
+#[test]
+fn actix_with_error_type_walks_custom_response_error_source_chain() {
+    actix_web::rt::System::new().block_on(async {
+        let key = "33000000000000000000000000000003";
+        let server = MockServer::start();
+        common::collect_envelopes(&server, "/e", 200);
+        let client = client_for(&server, key, false);
+        configure_scope(Scope::clear);
+
+        let app = init_service(
+            App::new()
+                .wrap(
+                    cronitor::actix::Cronitor::new(client.clone())
+                        .with_error_type::<CustomAppError>(),
+                )
+                .route(
+                    "/custom",
+                    web::get().to(|| async {
+                        Err::<HttpResponse, CustomAppError>(CustomAppError::Storage(
+                            StorageFailure { source: InnerCause },
+                        ))
+                    }),
+                ),
+        )
+        .await;
+
+        let res = call_service(&app, TestRequest::get().uri("/custom").to_request()).await;
+        assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+        assert!(client.flush(FLUSH));
+        let events = common::events(key);
+        assert_eq!(events.len(), 1);
+        let values = events[0]["exception"]["values"].as_array().unwrap();
+        assert_eq!(values.len(), 3);
+        assert_eq!(values[0]["type"], "InnerCause");
+        assert_eq!(values[0]["value"], "disk full");
+        assert_eq!(values[1]["type"], "StorageFailure");
+        assert_eq!(values[1]["value"], "could not write blob");
+        assert_eq!(values[2]["type"], "Storage");
+        assert_eq!(values[2]["value"], "app storage failed");
     });
 }

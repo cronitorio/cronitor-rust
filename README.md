@@ -293,7 +293,7 @@ By default, `ERROR` events become Cronitor events and `WARN`/`INFO` events becom
 
 - **Captured fields**: `logger` is set to the event target, the `message` field becomes `message.formatted`, other fields go into `extra` (preserving JSON numbers/booleans), and `extra["tracing.location"]` records `file:line`.
 - **Error fields**: When a field named `error` is recorded as `&dyn std::error::Error`, the event includes the full `source()` chain (oldest cause first, `mechanism = { type: "tracing", handled: true }`) and the caller's stack trace with `tracing`/`tracing-subscriber`/`cronitor` frames trimmed off the top, while keeping `message.formatted`.
-- **Duplicate suppression**: `ERROR` events from `tower_http::catch_panic`, `tower_http::trace::on_failure`, and `loco_rs::controller::middleware::catch_panic` are recorded as breadcrumbs instead of events (panics and request failures are captured by the panic hook and web middleware). Events whose target starts with `cronitor` are ignored completely.
+- **Duplicate suppression**: `ERROR` events from `tower_http::catch_panic`, `tower_http::trace::on_failure`, and `loco_rs::controller::middleware::catch_panic` are recorded as breadcrumbs instead of events (panics and request failures are captured by the panic hook and web middleware). Events from the `cronitor` crate itself (`cronitor` / `cronitor::*`) and logs emitted on the SDK's ingest or capture paths are ignored completely.
 
 ##### `log`
 
@@ -310,11 +310,11 @@ let inner = env_logger::Builder::from_default_env().build();
 cronitor::log::Logger::new(client, inner).install()?;
 ```
 
-`install()` sets the global logger and raises `log::max_level` to at least `Info`. Every record is forwarded to the inner logger. `ERROR` records become message events (`logger` = target, `extra["log.location"]` = `file:line`), `WARN` and `INFO` records become breadcrumbs on the active scope, and records whose target starts with `cronitor` are only forwarded.
+`install()` sets the global logger and raises `log::max_level` to at least `Info`. Every record is forwarded to the inner logger. `ERROR` records become message events (`logger` = target, `extra["log.location"]` = `file:line`), `WARN` and `INFO` records become breadcrumbs on the active scope, and records from `cronitor` / `cronitor::*` (or emitted on the SDK's ingest/capture paths) are only forwarded.
 
 ##### `tower` and `axum`
 
-Enable `tower` for any `http::Request<B>` Tower service, or `axum` (which implies `tower`; latest `axum 0.8.x` requires Rust 1.80) to also extract `MatchedPath` and `ConnectInfo<SocketAddr>`:
+Enable `tower` for any `http::Request<B>` Tower service, or `axum` (which implies `tower`; latest `axum 0.8.x` requires Rust 1.80) to also extract `MatchedPath`, `OriginalUri`, and `ConnectInfo<SocketAddr>`:
 
 ```toml
 [dependencies]
@@ -334,9 +334,9 @@ let app = Router::new()
     .layer(CatchPanicLayer::new());
 ```
 
-For each request, `CronitorLayer` clones the current `Scope`, attaches the HTTP `request` interface (and sets `transaction` to `METHOD /route/{param}` when `axum`'s `MatchedPath` is present), and runs the inner service future with `bind_scope`. Captures, `tracing` events, `log` records, and panics inside the request (across any Tokio worker thread) see that request's isolated scope, user, and breadcrumbs without leaking to other requests or the process scope. Response bodies and request bodies are never read, and 5xx responses are not automatically captured (capture errors via `tracing`, `capture_error`, or the panic hook).
+For each request, `CronitorLayer` clones the current `Scope`, attaches the HTTP `request` interface (and sets `transaction` to `METHOD /route/{param}` when `axum`'s `MatchedPath` is present), and runs the inner service future with `bind_scope`. Captures, `tracing` events, `log` records, and panics inside the request future itself (across any Tokio worker thread) see that request's isolated scope, user, and breadcrumbs without leaking to other requests or the process scope. Tasks spawned inside a handler with `tokio::spawn` do **not** inherit the bound scope, and calling `configure_scope` in an unbound spawned task writes to the **process-wide** base scope; propagate the request scope explicitly with `tokio::spawn(fut.bind_scope(Scope::current()))` (using `cronitor::{Scope, ScopeFutureExt}`). Response bodies and request bodies are never read, and 5xx responses are not automatically captured (capture errors via `tracing`, `capture_error`, or the panic hook).
 
-**PII and scrubbing**: Sensitive headers (`Authorization`, `Proxy-Authorization`, and any header whose name contains `token`, `secret`, `password`, `passwd`, `api-key`, `apikey`, `api_key`, `auth`, `session`, `csrf`, `xsrf`, `signature`, or `credential`) and sensitive query parameters (`password`, `passwd`, `pwd`, `secret`, `token`, `api_key`, `apikey`, `key`, `auth`, `signature`, `sig`, `code`, `session`, `csrf`, `access_token`, `refresh_token`) are always replaced with `[Filtered]`. Request `url` never includes the query string. By default (`Config::send_default_pii() == false`), `Cookie`, `Set-Cookie`, `X-Forwarded-For`, `X-Real-IP`, `Forwarded`, `CF-Connecting-IP`, and `True-Client-IP` headers are dropped and client IPs are omitted. Opt in with `Config::from_env().with_send_default_pii(true)` to keep those headers, send parsed `request.cookies` (with sensitive cookie values `[Filtered]`), send `request.env.REMOTE_ADDR`, and populate `user.ip_address` on the event when a user is set on the scope without an explicit IP.
+**PII and scrubbing**: Sensitive headers (`Authorization`, `Proxy-Authorization`, headers ending in `-key` or `_key`, headers containing `authorization`, `authentication`, `token`, `secret`, `password`, `passwd`, `api-key`, `apikey`, `api_key`, `private_key`, `privatekey`, `access_key`, `accesskey`, `jwt`, `bearer`, `session`, `csrf`, `xsrf`, `signature`, `credential`, or the whole token `auth`) and sensitive query parameters (same substrings plus exact `pwd`, `key`, `sig`, `code`, and `otp`, matched after percent-decoding) are always replaced with `[Filtered]`. Request `url` never includes the query string. By default (`Config::send_default_pii() == false`), `Cookie`, `Set-Cookie`, `Forwarded`, `X-Envoy-External-Address`, and client-IP/forwarding headers (`X-Forwarded-For`, `X-Real-IP`, `CF-Connecting-IP`, `True-Client-IP`, `X-Client-IP`, `X-Cluster-Client-IP`, `Fastly-Client-IP`, `X-Original-Forwarded-For`, or any header containing `client-ip`/`forwarded-for` or ending in `-ip`) are dropped and client IPs are omitted. Opt in with `Config::from_env().with_send_default_pii(true)` to keep those headers, send parsed `request.cookies` (with sensitive cookie values `[Filtered]`), send `request.env.REMOTE_ADDR`, and populate `user.ip_address` on the event when a user is set on the scope without an explicit IP.
 
 ##### Loco (`loco-rs`)
 
@@ -391,7 +391,7 @@ impl Hooks for App {
 }
 ```
 
-Loco logs unhandled controller errors with `tracing::error!(error.msg = %err, error.details = ?err, "controller_error")`. When a `tracing` event has no `error` error-field but carries a string `error.msg` field, `cronitor::tracing` automatically converts it into an exception with `type` = the event message (`"controller_error"`), `value` = `error.msg`, `module` = event target, and `error.details` in `extra`, so distinct controller errors group separately instead of collapsing into one `"controller_error"` message.
+Loco logs unhandled controller errors with `tracing::error!(error.msg = %err, error.details = ?err, "controller_error")`. When a `tracing` event has no `error` error-field but carries a string `error.msg` field, `cronitor::tracing` automatically converts it into an exception with `type` = the event message (`"controller_error"`), `value` = `error.msg`, `module` = event target, and `error.details` in `extra`, so distinct controller errors group separately instead of collapsing into one `"controller_error"` message. As with `tower`/`axum`, tasks spawned with `tokio::spawn` inside a controller have no bound scope (calling `configure_scope` there mutates the process-wide scope); wrap spawned futures with `tokio::spawn(fut.bind_scope(Scope::current()))`.
 
 ##### `actix-web`
 
@@ -410,7 +410,10 @@ client.install_panic_hook();
 
 HttpServer::new(move || {
     App::new()
-        .wrap(cronitor::actix::Cronitor::new(client.clone()))
+        .wrap(
+            cronitor::actix::Cronitor::new(client.clone())
+                .with_error_type::<AppError>(), // optional: walk custom ResponseError::source() chains
+        )
         .route("/orders/{id}", web::get().to(get_order))
 })
 .bind(("127.0.0.1", 8080))?
@@ -418,7 +421,7 @@ HttpServer::new(move || {
 .await?;
 ```
 
-For each request, the middleware binds an isolated `Scope` carrying the same scrubbed `request` interface and `with_send_default_pii` rules as `tower` (using `req.peer_addr()` and `req.connection_info()`), sets `transaction` to `METHOD {match_pattern}` when known, and automatically captures 5xx responses carrying an `actix_web::Error` (`mechanism = { type: "actix", handled: false }`, level `error`, walking `source()` when available). 4xx client errors are ignored, request bodies are never read, and handler panics are captured by the panic hook with the request and transaction attached.
+For each request, the middleware binds an isolated `Scope` carrying the same scrubbed `request` interface and `with_send_default_pii` rules as `tower` (using `req.peer_addr()` and `req.connection_info()`), sets `transaction` to `METHOD {match_pattern}` when known, and automatically captures 5xx responses carrying an `actix_web::Error` (`mechanism = { type: "actix", handled: false }`, level `error`). Because `actix_web::Error::source()` always returns `None`, only `Box<dyn std::error::Error>` and `std::io::Error` causes are walked automatically; call `.with_error_type::<T>()` (for any `T: ResponseError + std::error::Error + 'static`) to downcast your custom error types via `err.as_error::<T>()` and include their `source()` chain. Tasks spawned inside a handler with `actix_web::rt::spawn` / `actix::rt::spawn` do **not** inherit the bound scope, and calling `configure_scope` there writes to the **process-wide** base scope; propagate the request scope explicitly with `actix::rt::spawn(fut.bind_scope(Scope::current()))`. 4xx client errors are ignored, request bodies are never read, and handler panics are captured by the panic hook with the request and transaction attached.
 
 #### Errors inside `Client::job`
 
