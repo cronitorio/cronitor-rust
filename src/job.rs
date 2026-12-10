@@ -5,10 +5,10 @@ use std::panic::{self, AssertUnwindSafe};
 
 use serde_json::Value;
 
-use crate::capture::{enter_job, panic_payload_message, Failure};
+use crate::capture::{enter_job, Failure, PanicId};
 use crate::http::describe;
 use crate::monitor::unix_time;
-use crate::util::{display_text, truncate};
+use crate::util::{causes_text, display_text, truncate};
 use crate::{Client, Monitor, PingOptions, PutOptions, Result, State};
 
 /// Longest message sent with a `complete` or `fail` ping, in characters.
@@ -82,7 +82,20 @@ impl Client {
     /// to the same monitor and run. The wrapper waits up to 2 seconds for
     /// that event to be sent before it returns. For an `Err` the event has
     /// the type name and `Display` text of the error and the stack of the
-    /// code that called the job; for a panic it has the stack of the panic.
+    /// code that called the job and the level `error`; for a panic it has
+    /// the stack of the panic and the level `fatal`.
+    /// A panic that the closure passes on with `std::panic::resume_unwind`,
+    /// such as the panic of a thread it joined, has no stack of its own on
+    /// this thread: its event has the stack of the code that called the job.
+    ///
+    /// The wrapper knows the error only as `Display`, so the event has one
+    /// exception and not the error's `source()` chain. An error that prints
+    /// its causes in the alternate form, as `anyhow::Error` does with
+    /// `{:#}` (`import failed: read orders.csv: No such file`), has that
+    /// text as the value of the event; the `fail` ping keeps the short
+    /// text. To send the causes as exceptions of their own, pass the error
+    /// to [`Client::capture_error`] in the closure before returning it.
+    ///
     /// An error with the same text that the closure passed to
     /// [`Client::capture_error`] on this thread, or that an inner job sent, is
     /// not sent again. Turn this off with
@@ -149,17 +162,21 @@ impl Client {
                 let text = display_text(&err);
                 finish(State::Fail, Some(text.clone()));
                 if capture {
-                    let failure = Failure::Error(std::any::type_name::<E>());
+                    let failure = Failure::Error {
+                        type_name: std::any::type_name::<E>(),
+                        causes: causes_text(&err, &text),
+                    };
                     self.capture_job_failure(failure, &text, monitor.key(), &series, monitor.env());
                 }
                 Err(err)
             }
             Err(payload) => {
-                let message = panic_payload_message(payload.as_ref(), true);
+                let panic = PanicId::of(&*payload);
+                let message = panic.message().unwrap_or("job panicked").to_string();
                 finish(State::Fail, Some(message.clone()));
                 if capture {
                     self.capture_job_failure(
-                        Failure::Panic,
+                        Failure::Panic(panic),
                         &message,
                         monitor.key(),
                         &series,

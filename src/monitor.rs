@@ -1,6 +1,7 @@
 use std::fmt;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::util::Secret;
 use crate::{Client, Error, MonitorData, Result};
 
 /// Timeout for pause requests.
@@ -131,7 +132,7 @@ impl PingOptions {
 pub struct Monitor {
     client: Client,
     key: String,
-    api_key: Option<String>,
+    api_key: Option<Secret>,
     api_version: Option<String>,
     env: Option<String>,
     data: Option<MonitorData>,
@@ -168,7 +169,7 @@ impl Monitor {
 
     /// Override the API key for this monitor only.
     pub fn with_api_key(mut self, api_key: impl Into<String>) -> Self {
-        self.api_key = Some(api_key.into());
+        self.api_key = Some(Secret::new(api_key));
         self
     }
 

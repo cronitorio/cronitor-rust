@@ -1,0 +1,12 @@
+   0: <cronitor::client::Client>::send_error::<probeapp::jobs::import::ImportError>
+   1: cronitor::capture::guarded::<<cronitor::client::Client>::capture_error<probeapp::jobs::import::ImportError>::{closure#0}>
+   2: probeapp::main
+   3: std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
+   4: std::rt::lang_start::<()>::{closure#0}
+   5: std::rt::lang_start_internal
+   6: main
+   7: __libc_start_call_main
+             at ./csu/../sysdeps/nptl/libc_start_call_main.h:58:16
+   8: __libc_start_main_impl
+             at ./csu/../csu/libc-start.c:360:3
+   9: _start

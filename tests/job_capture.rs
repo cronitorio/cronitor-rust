@@ -5,6 +5,7 @@ use std::panic::{self, AssertUnwindSafe};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use common::Build;
 use cronitor::{CaptureOptions, Client, Config, JobOptions};
 use httpmock::prelude::*;
 use serde_json::{json, Value};
@@ -134,6 +135,7 @@ fn a_panicking_job_sends_the_stack_of_the_panic_and_resumes_it() {
     assert_eq!(events.len(), 1);
     let values = events[0]["exception"]["values"].as_array().unwrap();
     assert_eq!(values.len(), 1);
+    assert_eq!(events[0]["level"], "fatal");
     assert_eq!(values[0]["type"], "panic");
     assert_eq!(values[0]["value"], "kaboom");
     assert_eq!(
@@ -149,18 +151,31 @@ fn a_panicking_job_sends_the_stack_of_the_panic_and_resumes_it() {
         .rfind(|f| f["in_app"] == true)
         .expect("an application frame");
     let function = panicked["function"].as_str().unwrap();
+    let test = "a_panicking_job_sends_the_stack_of_the_panic";
+    let build = common::build();
     assert!(
-        function.contains("a_panicking_job_sends_the_stack_of_the_panic")
-            && function.contains("closure"),
+        match build {
+            Build::Debug => function.contains(test) && function.contains("closure"),
+            // a function of such a build has a name without a path
+            Build::Lines => function == "{closure}",
+            // the job closure and the test are folded into one function
+            Build::Bare => function.contains(test),
+        },
         "the newest application frame is the job closure: {functions:?}"
     );
-    assert!(
-        panicked["context_line"]
-            .as_str()
-            .unwrap()
-            .contains("panic!(\"kaboom\")"),
-        "{panicked}"
-    );
+    if build == Build::Bare {
+        assert!(panicked.get("filename").is_none(), "{panicked}");
+        assert!(panicked.get("context_line").is_none(), "{panicked}");
+    } else {
+        assert_eq!(panicked["filename"], "tests/job_capture.rs");
+        assert!(
+            panicked["context_line"]
+                .as_str()
+                .unwrap()
+                .contains("panic!(\"kaboom\")"),
+            "{panicked}"
+        );
+    }
     for hidden in [
         "cronitor::",
         "core::panicking::",
@@ -174,6 +189,116 @@ fn a_panicking_job_sends_the_stack_of_the_panic_and_resumes_it() {
             "{hidden} in {functions:?}"
         );
     }
+}
+
+/// Prints its causes in the alternate form, as `anyhow::Error` does.
+#[derive(Debug)]
+struct WithCauses;
+
+impl std::error::Error for WithCauses {}
+
+impl std::fmt::Display for WithCauses {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("nightly import")?;
+        if f.alternate() {
+            f.write_str(": read orders.csv: No such file or directory")?;
+        }
+        Ok(())
+    }
+}
+
+/// Its `Display` is a `Debug` form, which the alternate form spreads over lines.
+struct Structured {
+    code: u32,
+}
+
+impl std::fmt::Display for Structured {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Structured")
+            .field("code", &self.code)
+            .finish()
+    }
+}
+
+#[test]
+fn a_failed_job_sends_the_causes_that_the_error_prints_in_its_alternate_form() {
+    let key = "1000000000000000000000000000000b";
+    let (_server, client) = collector(key);
+
+    let failed: Result<(), WithCauses> = client.job("job-error-chain", || Err(WithCauses));
+    assert!(failed.is_err());
+    let events = common::events(key);
+    assert_eq!(events.len(), 1);
+    let exception = &events[0]["exception"]["values"][0];
+    assert_eq!(
+        exception["value"],
+        "nightly import: read orders.csv: No such file or directory"
+    );
+    assert_eq!(exception["type"], "WithCauses");
+    // the fail ping keeps the short text
+    let fail = &pings_for("job-error-chain")[1].0;
+    assert_eq!(fail["state"], "fail");
+    assert_eq!(fail["message"], "nightly import");
+
+    // an error that the job captured itself is still not sent again
+    let failed: Result<(), WithCauses> = client.job("job-error-chain", || {
+        client.capture_error(&WithCauses, CaptureOptions::new());
+        Err(WithCauses)
+    });
+    assert!(failed.is_err());
+    assert!(client.flush(Duration::from_secs(5)));
+    assert_eq!(common::events(key).len(), 2);
+
+    // an alternate form that is something else than more causes is not used
+    let failed: Result<(), Structured> =
+        client.job("job-error-chain", || Err(Structured { code: 7 }));
+    assert!(failed.is_err());
+    let events = common::events(key);
+    assert_eq!(events.len(), 3);
+    assert_eq!(
+        events[2]["exception"]["values"][0]["value"],
+        "Structured { code: 7 }"
+    );
+}
+
+#[inline(never)]
+fn caught_inside_the_job() {
+    panic!("a panic the job recovers from");
+}
+
+#[test]
+fn a_panic_raised_again_does_not_get_the_stack_of_an_earlier_caught_panic() {
+    let key = "1000000000000000000000000000000a";
+    let (_server, client) = collector(key);
+
+    let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
+        client.job::<(), String, _>("stale-panic-stack", || {
+            let caught = panic::catch_unwind(caught_inside_the_job);
+            assert!(caught.is_err());
+            // what a caller of `thread::join` or of a task's `JoinError` does
+            // with the panic of a worker: no panic hook runs for it
+            panic::resume_unwind(Box::new("worker failed: disk full".to_string()))
+        })
+    }));
+    assert!(outcome.is_err());
+
+    let events = common::events(key);
+    assert_eq!(events.len(), 1);
+    let exception = &events[0]["exception"]["values"][0];
+    assert_eq!(exception["value"], "worker failed: disk full");
+    let functions = functions(exception);
+    assert!(
+        !functions
+            .iter()
+            .any(|f| f.contains("caught_inside_the_job")),
+        "the stack is the one of another panic: {functions:?}"
+    );
+    assert!(
+        functions
+            .iter()
+            .any(|f| f.contains("a_panic_raised_again_does_not_get_the_stack")),
+        "the stack is the one of the job: {functions:?}"
+    );
 }
 
 #[test]
@@ -313,6 +438,32 @@ fn captures_inside_a_job_are_bound_to_its_run_on_the_same_thread_only() {
     );
     assert_eq!(tags["worker thread"], json!({}));
     assert_eq!(tags["after"], json!({}));
+}
+
+#[test]
+fn flush_after_a_job_tells_that_the_event_of_the_job_was_not_accepted() {
+    let server = MockServer::start();
+    server.mock(|when, then| {
+        when.method(GET).path_contains("/p/");
+        then.status(200);
+    });
+    let refused = server.mock(|when, then| {
+        when.method(POST).path("/e");
+        then.status(500);
+    });
+    let config = Config::new()
+        .with_api_key(API_KEY)
+        .with_ingest_key("1000000000000000000000000000000c")
+        .with_ingest_url(server.base_url())
+        // or this client would send the panics of the other tests here
+        .with_panic_hook(false);
+    let client = Client::new(config);
+
+    let result: Result<(), String> = client.job("refused-event", || Err("failed".to_string()));
+    assert!(result.is_err());
+    // the wrapper has waited for the event: its wait does not use up the answer
+    assert_eq!(refused.hits(), 1);
+    assert!(!client.flush(Duration::from_secs(5)));
 }
 
 #[test]
