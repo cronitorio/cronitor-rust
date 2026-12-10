@@ -148,7 +148,7 @@ let client = Client::new(config);
 
 An ingest key alone sends both error events and job pings: `Client::job` and `Monitor::ping` use it when no API key is set. Syncing monitors (`sync_monitors`, `put`, the YAML configuration) and every other call to the REST API need an API key.
 
-When a host does not answer (a DNS, connection or TLS failure, or a timeout), the request goes to the next host at once: `ingest.monitor.io`, then `cronitor.link`, then for pings `cronitor.io`; for EU accounts `eu.ingest.monitor.io`, then `eu.cronitor.link`. A response of any status ends that. A host that answered after an earlier one did not is tried first for the next 5 minutes. Any other ingest URL, such as a proxy, is the only host that is tried.
+When a host does not answer (a DNS, connection or TLS failure, or a timeout), the request goes to the next host at once: `ingest.monitor.io`, then `cronitor.link`, then `monitor.io`; for EU accounts `eu.ingest.monitor.io`, then `eu.cronitor.link`. A response of any status ends that. A host that answered after an earlier one did not is tried first for the next 5 minutes. Any other ingest URL, such as a proxy, is the only host that is tried.
 
 #### Capturing errors and messages
 

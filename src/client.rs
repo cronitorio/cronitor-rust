@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::hosts::{ping_hosts, Fallback};
+use crate::hosts::{ingest_hosts, Fallback};
 use crate::http::{basic_auth, DEFAULT_RETRY_BACKOFF};
 use crate::ingest::Transport;
 use crate::{Config, Monitor};
@@ -63,7 +63,7 @@ impl Client {
         let transport = Arc::new(Transport::new(&config, fallback.clone()));
         let install_hook = config.panic_hook();
         let client = Self {
-            ping_hosts: ping_hosts(config.ingest_url()),
+            ping_hosts: ingest_hosts(config.ingest_url()),
             fallback,
             config,
             monitor_api_url: DEFAULT_MONITOR_API_URL.to_string(),

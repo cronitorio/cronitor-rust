@@ -19,7 +19,7 @@ use flate2::Compression;
 use serde_json::{json, Map, Value};
 
 use crate::before_send::{BeforeSend, EventHint, EventKind};
-use crate::hosts::{error_hosts, Fallback};
+use crate::hosts::{ingest_hosts, Fallback};
 use crate::http::{describe_transport, USER_AGENT};
 use crate::stack::Recorded;
 use crate::util::{with_in_sdk, Secret};
@@ -104,7 +104,7 @@ impl Credentials {
         };
         Some(Self {
             ingest_key: Secret::new(key),
-            hosts: error_hosts(&format!("{scheme}://{host}{prefix}")),
+            hosts: ingest_hosts(&format!("{scheme}://{host}{prefix}")),
             dsn: Secret::new(format!("{scheme}://{key}@{host}{prefix}/1")),
         })
     }
@@ -907,7 +907,11 @@ mod tests {
         let c = Credentials::new(KEY, "https://cronitor.link").unwrap();
         assert_eq!(
             c.hosts,
-            ["https://ingest.monitor.io", "https://cronitor.link"]
+            [
+                "https://ingest.monitor.io",
+                "https://cronitor.link",
+                "https://monitor.io"
+            ]
         );
         assert_eq!(&*c.dsn, format!("https://{KEY}@cronitor.link/1"));
 
@@ -920,15 +924,19 @@ mod tests {
     }
 
     #[test]
-    fn an_envelope_goes_to_the_next_host_when_the_first_does_not_answer() {
+    fn an_envelope_goes_on_to_the_host_that_answers() {
         let server = httpmock::MockServer::start();
         let envelopes = server.mock(|when, then| {
             when.method(httpmock::Method::POST).path("/e");
             then.status(200);
         });
         let mut credentials = Credentials::new(KEY, "https://ingest.monitor.io").unwrap();
-        // nothing listens on port 9; the connection is refused
-        credentials.hosts = vec!["http://127.0.0.1:9".to_string(), server.base_url()];
+        // nothing listens on ports 9 and 1; the connections are refused
+        credentials.hosts = vec![
+            "http://127.0.0.1:9".to_string(),
+            "http://127.0.0.1:1".to_string(),
+            server.base_url(),
+        ];
         let mut worker = Worker::new(
             credentials,
             Duration::from_secs(5),

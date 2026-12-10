@@ -170,11 +170,11 @@ impl Config {
     ///
     /// When a host does not answer (DNS, connection or TLS failure, or a
     /// timeout), the request goes to the next host of the region at once:
-    /// `ingest.monitor.io`, `cronitor.link`, then for pings `cronitor.io`;
-    /// in the EU `eu.ingest.monitor.io`, then `eu.cronitor.link`. A host
-    /// that answered after an earlier one did not is tried first for the
-    /// next 5 minutes, before the others in the same order. Any other ingest URL, such as a proxy, is the only
-    /// host that is tried.
+    /// `ingest.monitor.io`, `cronitor.link`, then `monitor.io`; in the EU
+    /// `eu.ingest.monitor.io`, then `eu.cronitor.link`. A host that
+    /// answered after an earlier one did not is tried first for the next 5
+    /// minutes, before the others in the same order. Any other ingest URL,
+    /// such as a proxy, is the only host that is tried.
     pub fn with_ingest_url(mut self, ingest_url: impl AsRef<str>) -> Self {
         self.ingest_url = normalize_ingest_url(ingest_url.as_ref());
         self

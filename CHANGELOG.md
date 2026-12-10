@@ -14,10 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pings are sent with it as before, and `Monitor::with_api_key` still wins. Syncing monitors
   and every call to the REST API still need an API key.
 - Pings and error events go to the next of Cronitor's hosts when one does not answer (a DNS,
-  connection or TLS failure, or a timeout): `ingest.monitor.io`, `cronitor.link`, then for
-  pings `cronitor.io`; for EU accounts `eu.ingest.monitor.io`, then `eu.cronitor.link`. A
-  host that answered after an earlier one did not is tried first for the next 5 minutes. An
-  ingest URL that is not one of these hosts, such as a proxy, is the only host that is tried.
+  connection or TLS failure, or a timeout): `ingest.monitor.io`, `cronitor.link`, then
+  `monitor.io`; for EU accounts `eu.ingest.monitor.io`, then `eu.cronitor.link`. A host that
+  answered after an earlier one did not is tried first for the next 5 minutes. Any other
+  ingest URL, such as a proxy, is the only host that is tried.
 
 ### Changed
 

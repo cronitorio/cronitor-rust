@@ -6,57 +6,31 @@ use std::time::{Duration, Instant};
 
 use crate::http::describe_transport;
 
-/// Cronitor's ingest hosts of one region, in the order they are tried.
-struct Region {
-    /// These take pings and error events. An ingest URL that is one of them
-    /// selects the region.
-    ingest: [&'static str; 2],
-    /// These take pings only and are tried after the others.
-    pings_only: &'static [&'static str],
-}
-
-const REGIONS: [Region; 2] = [
-    Region {
-        ingest: ["https://ingest.monitor.io", "https://cronitor.link"],
-        pings_only: &["https://cronitor.io"],
-    },
-    Region {
-        ingest: ["https://eu.ingest.monitor.io", "https://eu.cronitor.link"],
-        pings_only: &[],
-    },
+/// Cronitor's hosts of each region, in the order they are tried. They take
+/// pings and error events.
+const US: [&str; 3] = [
+    "https://ingest.monitor.io",
+    "https://cronitor.link",
+    "https://monitor.io",
 ];
+const EU: [&str; 2] = ["https://eu.ingest.monitor.io", "https://eu.cronitor.link"];
 
 /// How long requests start at a host that answered after an earlier one did not.
 const REMEMBER: Duration = Duration::from_secs(5 * 60);
 
-/// The base URLs that pings for `ingest_url` are sent to, in order: every
-/// host of its region when it is one of Cronitor's, otherwise only itself.
-pub(crate) fn ping_hosts(ingest_url: &str) -> Vec<String> {
-    hosts(ingest_url, true)
-}
-
-/// Like [`ping_hosts`], for error events.
-pub(crate) fn error_hosts(ingest_url: &str) -> Vec<String> {
-    hosts(ingest_url, false)
-}
-
-fn hosts(ingest_url: &str, pings: bool) -> Vec<String> {
-    let region = REGIONS.iter().find(|region| {
-        region
-            .ingest
+/// The base URLs that requests for `ingest_url` are sent to, in order: every
+/// host of its region when it is one of the region's first two, otherwise
+/// only itself.
+pub(crate) fn ingest_hosts(ingest_url: &str) -> Vec<String> {
+    let region = [&US[..], &EU[..]].into_iter().find(|region| {
+        region[..2]
             .iter()
             .any(|host| host.eq_ignore_ascii_case(ingest_url))
     });
-    let Some(region) = region else {
-        return vec![ingest_url.to_string()];
-    };
-    let pings_only = if pings { region.pings_only } else { &[] };
-    region
-        .ingest
-        .iter()
-        .chain(pings_only)
-        .map(|host| host.to_string())
-        .collect()
+    match region {
+        Some(region) => region.iter().map(|host| host.to_string()).collect(),
+        None => vec![ingest_url.to_string()],
+    }
 }
 
 /// The host that answered after an earlier one did not, and when. One is
@@ -138,7 +112,7 @@ mod tests {
     const US: [&str; 3] = [
         "https://ingest.monitor.io",
         "https://cronitor.link",
-        "https://cronitor.io",
+        "https://monitor.io",
     ];
     const EU: [&str; 2] = ["https://eu.ingest.monitor.io", "https://eu.cronitor.link"];
     /// Nothing listens on this port; the connection is refused.
@@ -172,21 +146,19 @@ mod tests {
     #[test]
     fn an_ingest_url_selects_its_region_or_only_itself() {
         for url in [US[0], US[1], "https://Cronitor.Link"] {
-            assert_eq!(ping_hosts(url), US);
-            assert_eq!(error_hosts(url), US[..2]);
+            assert_eq!(ingest_hosts(url), US);
         }
-        for url in [EU[0], EU[1]] {
-            assert_eq!(ping_hosts(url), EU);
-            assert_eq!(error_hosts(url), EU);
+        for url in EU {
+            assert_eq!(ingest_hosts(url), EU);
         }
         for url in [
             "http://127.0.0.1:8080/proxy",
             "http://cronitor.link",
             "https://cronitor.link:8443",
+            "https://monitor.io",
             "https://cronitor.io",
         ] {
-            assert_eq!(ping_hosts(url), [url]);
-            assert_eq!(error_hosts(url), [url]);
+            assert_eq!(ingest_hosts(url), [url]);
         }
     }
 
