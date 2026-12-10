@@ -1,0 +1,118 @@
+   0: record_panic_stack
+             at /home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f/cronitor-sdk-3.0.0/src/capture.rs:238:21
+   1: {closure#0}
+             at /home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f/cronitor-sdk-3.0.0/src/capture.rs:224:13
+   2: <alloc::boxed::Box<dyn for<'a, 'b> core::ops::function::Fn<(&'a std::panic::PanicHookInfo<'b>,), Output = ()> + core::marker::Sync + core::marker::Send> as core::ops::function::Fn<(&std::panic::PanicHookInfo,)>>::call
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/alloc/src/boxed.rs:2289:9
+   3: std::panicking::panic_with_hook
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:833:13
+   4: std::panicking::panic_handler::{closure#0}
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:698:13
+   5: std::sys::backtrace::__rust_end_short_backtrace::<std::panicking::panic_handler::{closure#0}, !>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/sys/backtrace.rs:182:18
+   6: __rustc::rust_begin_unwind
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:689:5
+   7: core::panicking::panic_fmt
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/panicking.rs:80:14
+   8: core::panicking::panic_bounds_check
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/panicking.rs:271:5
+   9: index<u32>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/slice/index.rs:272:10
+  10: index<u32, usize>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/slice/index.rs:19:15
+  11: index<u32, usize, alloc::alloc::Global>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/alloc/src/vec/mod.rs:3864:9
+  12: step
+             at ./src/jobs.rs:20:18
+  13: {closure#0}
+             at ./src/jobs.rs:13:50
+  14: {closure#0}<usize, u32, u32, probeapp::jobs::{impl#0}::run::{closure_env#0}, core::iter::traits::accum::{impl#36}::sum::{closure_env#0}<core::iter::adapters::map::Map<core::ops::range::Range<usize>, probeapp::jobs::{impl#0}::run::{closure_env#0}>>>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/iter/adapters/map.rs:88:28
+  15: fold<core::ops::range::Range<usize>, u32, core::iter::adapters::map::map_fold::{closure_env#0}<usize, u32, u32, probeapp::jobs::{impl#0}::run::{closure_env#0}, core::iter::traits::accum::{impl#36}::sum::{closure_env#0}<core::iter::adapters::map::Map<core::ops::range::Range<usize>, probeapp::jobs::{impl#0}::run::{closure_env#0}>>>>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/iter/traits/iterator.rs:2671:21
+  16: fold<u32, core::ops::range::Range<usize>, probeapp::jobs::{impl#0}::run::{closure_env#0}, u32, core::iter::traits::accum::{impl#36}::sum::{closure_env#0}<core::iter::adapters::map::Map<core::ops::range::Range<usize>, probeapp::jobs::{impl#0}::run::{closure_env#0}>>>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/iter/adapters/map.rs:128:19
+  17: sum<core::iter::adapters::map::Map<core::ops::range::Range<usize>, probeapp::jobs::{impl#0}::run::{closure_env#0}>>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/iter/traits/accum.rs:52:22
+  18: sum<core::iter::adapters::map::Map<core::ops::range::Range<usize>, probeapp::jobs::{impl#0}::run::{closure_env#0}>, u32>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/iter/traits/iterator.rs:3674:9
+  19: run
+             at ./src/jobs.rs:13:63
+  20: {closure#0}
+             at ./src/main.rs:40:73
+  21: call_once<core::result::Result<u32, alloc::string::String>, probeapp::main::{async_block#2}::{closure#0}::{closure_env#0}>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/panic/unwind_safe.rs:275:9
+  22: do_call<core::panic::unwind_safe::AssertUnwindSafe<probeapp::main::{async_block#2}::{closure#0}::{closure_env#0}>, core::result::Result<u32, alloc::string::String>>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:581:40
+  23: catch_unwind<core::result::Result<u32, alloc::string::String>, core::panic::unwind_safe::AssertUnwindSafe<probeapp::main::{async_block#2}::{closure#0}::{closure_env#0}>>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:544:19
+  24: catch_unwind<core::panic::unwind_safe::AssertUnwindSafe<probeapp::main::{async_block#2}::{closure#0}::{closure_env#0}>, core::result::Result<u32, alloc::string::String>>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panic.rs:359:14
+  25: job_with<u32, alloc::string::String, probeapp::main::{async_block#2}::{closure#0}::{closure_env#0}>
+             at /home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f/cronitor-sdk-3.0.0/src/job.rs:129:23
+  26: job<u32, alloc::string::String, probeapp::main::{async_block#2}::{closure#0}::{closure_env#0}, &str>
+             at /home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f/cronitor-sdk-3.0.0/src/job.rs:102:14
+  27: {closure#0}
+             at ./src/main.rs:40:23
+  28: poll<probeapp::main::{async_block#2}::{closure_env#0}, core::result::Result<u32, alloc::string::String>>
+             at /home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f/tokio-1.54.1/src/runtime/blocking/task.rs:42:21
+  29: {closure#0}<tokio::runtime::blocking::task::BlockingTask<probeapp::main::{async_block#2}::{closure_env#0}>, tokio::runtime::blocking::schedule::BlockingSchedule>
+             at /home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f/tokio-1.54.1/src/runtime/task/core.rs:380:24
+  30: with_mut<tokio::runtime::task::core::Stage<tokio::runtime::blocking::task::BlockingTask<probeapp::main::{async_block#2}::{closure_env#0}>>, core::task::poll::Poll<core::result::Result<u32, alloc::string::String>>, tokio::runtime::task::core::{impl#6}::poll::{closure_env#0}<tokio::runtime::blocking::task::BlockingTask<probeapp::main::{async_block#2}::{closure_env#0}>, tokio::runtime::blocking::schedule::BlockingSchedule>>
+             at /home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f/tokio-1.54.1/src/loom/std/unsafe_cell.rs:16:9
+  31: poll<tokio::runtime::blocking::task::BlockingTask<probeapp::main::{async_block#2}::{closure_env#0}>, tokio::runtime::blocking::schedule::BlockingSchedule>
+             at /home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f/tokio-1.54.1/src/runtime/task/core.rs:369:30
+  32: {closure#0}<tokio::runtime::blocking::task::BlockingTask<probeapp::main::{async_block#2}::{closure_env#0}>, tokio::runtime::blocking::schedule::BlockingSchedule>
+             at /home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f/tokio-1.54.1/src/runtime/task/harness.rs:537:30
+  33: call_once<core::task::poll::Poll<core::result::Result<u32, alloc::string::String>>, tokio::runtime::task::harness::poll_future::{closure_env#0}<tokio::runtime::blocking::task::BlockingTask<probeapp::main::{async_block#2}::{closure_env#0}>, tokio::runtime::blocking::schedule::BlockingSchedule>>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/panic/unwind_safe.rs:275:9
+  34: do_call<core::panic::unwind_safe::AssertUnwindSafe<tokio::runtime::task::harness::poll_future::{closure_env#0}<tokio::runtime::blocking::task::BlockingTask<probeapp::main::{async_block#2}::{closure_env#0}>, tokio::runtime::blocking::schedule::BlockingSchedule>>, core::task::poll::Poll<core::result::Result<u32, alloc::string::String>>>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:581:40
+  35: catch_unwind<core::task::poll::Poll<core::result::Result<u32, alloc::string::String>>, core::panic::unwind_safe::AssertUnwindSafe<tokio::runtime::task::harness::poll_future::{closure_env#0}<tokio::runtime::blocking::task::BlockingTask<probeapp::main::{async_block#2}::{closure_env#0}>, tokio::runtime::blocking::schedule::BlockingSchedule>>>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:544:19
+  36: catch_unwind<core::panic::unwind_safe::AssertUnwindSafe<tokio::runtime::task::harness::poll_future::{closure_env#0}<tokio::runtime::blocking::task::BlockingTask<probeapp::main::{async_block#2}::{closure_env#0}>, tokio::runtime::blocking::schedule::BlockingSchedule>>, core::task::poll::Poll<core::result::Result<u32, alloc::string::String>>>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panic.rs:359:14
+  37: poll_future<tokio::runtime::blocking::task::BlockingTask<probeapp::main::{async_block#2}::{closure_env#0}>, tokio::runtime::blocking::schedule::BlockingSchedule>
+             at /home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f/tokio-1.54.1/src/runtime/task/harness.rs:525:18
+  38: poll_inner<tokio::runtime::blocking::task::BlockingTask<probeapp::main::{async_block#2}::{closure_env#0}>, tokio::runtime::blocking::schedule::BlockingSchedule>
+             at /home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f/tokio-1.54.1/src/runtime/task/harness.rs:210:27
+  39: poll<tokio::runtime::blocking::task::BlockingTask<probeapp::main::{async_block#2}::{closure_env#0}>, tokio::runtime::blocking::schedule::BlockingSchedule>
+             at /home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f/tokio-1.54.1/src/runtime/task/harness.rs:155:20
+  40: poll
+             at /home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f/tokio-1.54.1/src/runtime/task/raw.rs:267:18
+  41: run<tokio::runtime::blocking::schedule::BlockingSchedule>
+             at /home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f/tokio-1.54.1/src/runtime/task/mod.rs:560:13
+  42: run
+             at /home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f/tokio-1.54.1/src/runtime/blocking/pool.rs:220:19
+  43: run_worker
+             at /home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f/tokio-1.54.1/src/runtime/blocking/pool.rs:660:22
+  44: run_worker
+             at /home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f/tokio-1.54.1/src/runtime/blocking/pool.rs:571:39
+  45: run
+             at /home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f/tokio-1.54.1/src/runtime/blocking/pool.rs:764:18
+  46: {closure#0}
+             at /home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f/tokio-1.54.1/src/runtime/blocking/pool.rs:525:47
+  47: __rust_begin_short_backtrace<tokio::runtime::blocking::pool::{impl#7}::spawn_thread::{closure_env#0}, ()>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/sys/backtrace.rs:166:18
+  48: {closure#0}<tokio::runtime::blocking::pool::{impl#7}::spawn_thread::{closure_env#0}, ()>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/thread/lifecycle.rs:70:13
+  49: call_once<(), std::thread::lifecycle::spawn_unchecked::{closure#1}::{closure_env#0}<tokio::runtime::blocking::pool::{impl#7}::spawn_thread::{closure_env#0}, ()>>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/panic/unwind_safe.rs:275:9
+  50: do_call<core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked::{closure#1}::{closure_env#0}<tokio::runtime::blocking::pool::{impl#7}::spawn_thread::{closure_env#0}, ()>>, ()>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:581:40
+  51: catch_unwind<(), core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked::{closure#1}::{closure_env#0}<tokio::runtime::blocking::pool::{impl#7}::spawn_thread::{closure_env#0}, ()>>>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:544:19
+  52: catch_unwind<core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked::{closure#1}::{closure_env#0}<tokio::runtime::blocking::pool::{impl#7}::spawn_thread::{closure_env#0}, ()>>, ()>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panic.rs:359:14
+  53: {closure#1}<tokio::runtime::blocking::pool::{impl#7}::spawn_thread::{closure_env#0}, ()>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/thread/lifecycle.rs:68:26
+  54: call_once<std::thread::lifecycle::spawn_unchecked::{closure_env#1}<tokio::runtime::blocking::pool::{impl#7}::spawn_thread::{closure_env#0}, ()>, ()>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+  55: <alloc::boxed::Box<dyn core::ops::function::FnOnce<(), Output = ()> + core::marker::Send> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/alloc/src/boxed.rs:2275:9
+  56: <std::sys::thread::unix::Thread>::new::thread_start
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/sys/thread/unix.rs:118:17
+  57: start_thread
+             at ./nptl/pthread_create.c:447:8
+  58: clone3
+             at ./misc/../sysdeps/unix/sysv/linux/x86_64/clone3.S:78:0

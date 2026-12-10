@@ -1,5 +1,12 @@
+use std::fmt;
+
+use crate::http::without_url;
+
 /// Errors returned by the Cronitor SDK.
-#[derive(Debug, thiserror::Error)]
+///
+/// The `Display` and `Debug` forms never print the URL of a request: the URL
+/// of a ping holds the API key.
+#[derive(thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
     /// The requested monitor does not exist (HTTP 404 from the Monitor API).
@@ -33,8 +40,13 @@ pub enum Error {
     Api(String),
 
     /// A transport-level HTTP failure (connection refused, timeout, TLS, ...).
-    #[error("HTTP error: {0}")]
-    Http(#[from] Box<ureq::Error>),
+    ///
+    /// It prints the scheme, host and port of the request and what went
+    /// wrong, and it has no [`source`](std::error::Error::source). The
+    /// wrapped `ureq::Error` prints the whole URL, which for a ping holds the
+    /// API key: do not log it or send it anywhere as it is.
+    #[error("HTTP error: {}", without_url(.0))]
+    Http(Box<ureq::Error>),
 
     /// A filesystem error while reading or writing a config file.
     #[error(transparent)]
@@ -52,6 +64,31 @@ pub enum Error {
 impl From<ureq::Error> for Error {
     fn from(err: ureq::Error) -> Self {
         Error::Http(Box::new(err))
+    }
+}
+
+impl From<Box<ureq::Error>> for Error {
+    fn from(err: Box<ureq::Error>) -> Self {
+        Error::Http(err)
+    }
+}
+
+impl fmt::Debug for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (name, value): (&str, &dyn fmt::Debug) = match self {
+            Self::MonitorNotFound(text) => ("MonitorNotFound", text),
+            Self::ErrorAppNotFound(text) => ("ErrorAppNotFound", text),
+            Self::ErrorGroupNotFound(text) => ("ErrorGroupNotFound", text),
+            Self::ConfigValidation(text) => ("ConfigValidation", text),
+            Self::ApiValidation(text) => ("ApiValidation", text),
+            Self::Authentication(text) => ("Authentication", text),
+            Self::Api(text) => ("Api", text),
+            Self::Http(err) => return f.debug_tuple("Http").field(&without_url(err)).finish(),
+            Self::Io(err) => ("Io", err),
+            Self::Json(err) => ("Json", err),
+            Self::Yaml(err) => ("Yaml", err),
+        };
+        f.debug_tuple(name).field(value).finish()
     }
 }
 

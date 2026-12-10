@@ -1,33 +1,34 @@
 //! Integration tests that make real API calls to Cronitor.
 //!
-//! These tests are skipped unless the `CRONITOR_TEST_API_KEY` environment
-//! variable is set:
+//! They are ignored by `cargo test`, so that a run without an API key does
+//! not count them as passed. Run them with an API key and `--ignored`:
 //!
 //! ```sh
 //! export CRONITOR_TEST_API_KEY=your_api_key_here
-//! cargo test --test integration -- --nocapture
+//! cargo test --test integration -- --ignored --nocapture
 //! ```
 
 use cronitor::{Client, Config, ListOptions, PingOptions, State};
 
-const SKIP_REASON: &str = "Set CRONITOR_TEST_API_KEY environment variable to run integration tests";
+const NO_KEY: &str =
+    "Set the CRONITOR_TEST_API_KEY environment variable to run the integration tests";
 
 /// A reserved monitor key for running ping tests against cronitor.link.
 const PING_TEST_KEY: &str = "d3x0c1";
 
-fn client() -> Option<Client> {
+/// A client for the real API. Without a key the test fails: it was asked
+/// for with `--ignored` and cannot run.
+fn client() -> Client {
     match std::env::var("CRONITOR_TEST_API_KEY") {
-        Ok(key) if !key.trim().is_empty() => Some(Client::new(Config::new().with_api_key(key))),
-        _ => {
-            eprintln!("skipped: {SKIP_REASON}");
-            None
-        }
+        Ok(key) if !key.trim().is_empty() => Client::new(Config::new().with_api_key(key)),
+        _ => panic!("{NO_KEY}"),
     }
 }
 
 #[test]
+#[ignore = "calls the real Cronitor API: needs CRONITOR_TEST_API_KEY"]
 fn ping_endpoints_accept_every_state() {
-    let Some(client) = client() else { return };
+    let client = client();
     let monitor = client.monitor(PING_TEST_KEY);
     monitor.ping(PingOptions::new()).expect("heartbeat ping");
     for state in [State::Run, State::Complete, State::Fail, State::Ok] {
@@ -38,8 +39,9 @@ fn ping_endpoints_accept_every_state() {
 }
 
 #[test]
+#[ignore = "calls the real Cronitor API: needs CRONITOR_TEST_API_KEY"]
 fn list_all_monitors() {
-    let Some(client) = client() else { return };
+    let client = client();
     let monitors = client.list(ListOptions::new()).unwrap();
     if let Some(monitor) = monitors.first() {
         let data = monitor.data().expect("listed monitors carry data");
@@ -55,8 +57,9 @@ fn list_all_monitors() {
 }
 
 #[test]
+#[ignore = "calls the real Cronitor API: needs CRONITOR_TEST_API_KEY"]
 fn list_all_monitors_auto_paginate() {
-    let Some(client) = client() else { return };
+    let client = client();
     let all = client.list(ListOptions::new().auto_paginate(true)).unwrap();
     let page1 = client.list(ListOptions::new().page_size(100)).unwrap();
     assert!(all.len() >= page1.len());
@@ -68,8 +71,9 @@ fn list_all_monitors_auto_paginate() {
 }
 
 #[test]
+#[ignore = "calls the real Cronitor API: needs CRONITOR_TEST_API_KEY"]
 fn list_with_pagination() {
-    let Some(client) = client() else { return };
+    let client = client();
     let monitors = client.list(ListOptions::new().page_size(5)).unwrap();
     assert!(monitors.len() <= 5);
     println!(
@@ -79,8 +83,9 @@ fn list_with_pagination() {
 }
 
 #[test]
+#[ignore = "calls the real Cronitor API: needs CRONITOR_TEST_API_KEY"]
 fn list_with_filter() {
-    let Some(client) = client() else { return };
+    let client = client();
     let monitors = client.list(ListOptions::new().monitor_type("job")).unwrap();
     for monitor in &monitors {
         assert_eq!(monitor.data().and_then(|d| d.monitor_type()), Some("job"));
@@ -89,8 +94,9 @@ fn list_with_filter() {
 }
 
 #[test]
+#[ignore = "calls the real Cronitor API: needs CRONITOR_TEST_API_KEY"]
 fn list_with_search() {
-    let Some(client) = client() else { return };
+    let client = client();
     let monitors = client.list(ListOptions::new().search("test job")).unwrap();
     println!(
         "\nSearch works, found {} monitors matching 'test job'",
@@ -99,8 +105,9 @@ fn list_with_search() {
 }
 
 #[test]
+#[ignore = "calls the real Cronitor API: needs CRONITOR_TEST_API_KEY"]
 fn list_specific_keys() {
-    let Some(client) = client() else { return };
+    let client = client();
     let sample = client.list(ListOptions::new().page_size(2)).unwrap();
     if sample.is_empty() {
         eprintln!("skipped: no monitors found in account");
@@ -118,8 +125,9 @@ fn list_specific_keys() {
 }
 
 #[test]
+#[ignore = "calls the real Cronitor API: needs CRONITOR_TEST_API_KEY"]
 fn monitor_data_structure() {
-    let Some(client) = client() else { return };
+    let client = client();
     let monitors = client.list(ListOptions::new().page_size(1)).unwrap();
     let Some(monitor) = monitors.first() else {
         eprintln!("skipped: no monitors found in account");

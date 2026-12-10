@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use cronitor::{Config, Error};
+use cronitor::{Client, Config, Error};
 
 #[test]
 fn config_new_has_spec_defaults() {
@@ -15,6 +15,21 @@ fn config_new_has_spec_defaults() {
     assert_eq!(config.ingest_timeout(), Duration::from_secs(5));
     assert_eq!(config.release(), None);
     assert!(config.capture_exceptions());
+    assert!(!config.send_default_pii());
+    assert!(config.panic_hook());
+    assert!(config.in_app_include().is_empty());
+    assert!(config.in_app_exclude().is_empty());
+}
+
+#[test]
+fn config_builders_set_the_in_app_prefixes() {
+    let config = Config::new()
+        .with_in_app_include(["mylib", "other::jobs"])
+        .with_in_app_exclude(vec![String::from("sqlx")]);
+    assert_eq!(config.in_app_include(), ["mylib", "other::jobs"]);
+    assert_eq!(config.in_app_exclude(), ["sqlx"]);
+    let config = config.with_in_app_include(Vec::<String>::new());
+    assert!(config.in_app_include().is_empty());
 }
 
 #[test]
@@ -24,7 +39,9 @@ fn config_builders_set_the_ingest_settings() {
         .with_ingest_url("https://eu.cronitor.link/")
         .with_ingest_timeout(Duration::from_millis(1500))
         .with_release("2.4.1")
-        .with_capture_exceptions(false);
+        .with_capture_exceptions(false)
+        .with_send_default_pii(true)
+        .with_panic_hook(false);
     assert_eq!(
         config.ingest_key(),
         Some("0123456789abcdef0123456789abcdef")
@@ -33,6 +50,8 @@ fn config_builders_set_the_ingest_settings() {
     assert_eq!(config.ingest_timeout(), Duration::from_millis(1500));
     assert_eq!(config.release(), Some("2.4.1"));
     assert!(!config.capture_exceptions());
+    assert!(config.send_default_pii());
+    assert!(!config.panic_hook());
 }
 
 #[test]
@@ -113,6 +132,7 @@ fn config_from_env_reads_cronitor_variables() {
     assert_eq!(config.ingest_url(), "https://eu.cronitor.link");
     assert_eq!(config.ingest_timeout(), Duration::from_millis(2500));
     assert_eq!(config.release(), Some("2.4.1"));
+    assert!(config.panic_hook());
 
     for bad in ["abc", "0", "-3", "nan", "inf", "1e400", ""] {
         std::env::set_var("CRONITOR_INGEST_TIMEOUT", bad);
@@ -154,4 +174,41 @@ fn error_variants_display_their_context() {
         .unwrap_err()
         .into();
     assert!(matches!(yaml, Error::Yaml(_)));
+}
+
+#[test]
+fn debug_output_does_not_print_the_keys() {
+    let api_key = "secret-api-key-0123456789";
+    let ingest_key = "0123456789abcdef0123456789abcdef";
+    let config = Config::new()
+        .with_api_key(api_key)
+        .with_ingest_key(ingest_key)
+        .with_environment("staging");
+    let client = Client::new(config.clone());
+    let monitor = client.monitor("nightly-import");
+    let other = "another-secret-api-key";
+
+    let printed = [
+        format!("{config:?}"),
+        format!("{config:#?}"),
+        format!("{client:?}"),
+        format!("{monitor:?}"),
+        format!("{:?}", monitor.clone().with_api_key(other)),
+        format!("{:?}", client.error_app("app").with_api_key(other)),
+        format!("{:?}", client.error_group("group").with_api_key(other)),
+    ];
+    for text in &printed {
+        for secret in [api_key, ingest_key, other] {
+            assert!(!text.contains(secret), "{text}");
+        }
+    }
+    // a key that is set can be told from one that is not, and the rest is as before
+    let text = &printed[0];
+    assert!(text.contains(r#"api_key: Some("[redacted]")"#), "{text}");
+    assert!(text.contains(r#"ingest_key: Some("[redacted]")"#), "{text}");
+    assert!(text.contains(r#"environment: Some("staging")"#), "{text}");
+    let unset = format!("{:?}", Config::new());
+    assert!(unset.contains("api_key: None, "), "{unset}");
+    assert_eq!(config.api_key(), Some(api_key));
+    assert_eq!(config.ingest_key(), Some(ingest_key));
 }

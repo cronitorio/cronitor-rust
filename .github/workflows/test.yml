@@ -1,38 +1,180 @@
----
 name: Test
 
 on:
   push:
     branches:
       - main
+  # Every pull request, whatever its base branch, so a stacked PR is tested too.
   pull_request:
-    branches:
-      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+  RUSTUP_MAX_RETRIES: 10
 
 jobs:
-  build:
+  lint:
+    name: fmt, clippy, docs
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Set up Rust stable
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy --no-self-update
+          rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      # The 1.75 rows of the test job prove rust-version. Keep the two in step.
+      - name: The test matrix covers rust-version
+        run: |
+          msrv=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)
+          [ -n "${msrv}" ] || { echo "Cargo.toml has no rust-version"; exit 1; }
+          grep -q "toolchain: \[\"${msrv}\"," .github/workflows/test.yml \
+            || { echo "The test matrix in test.yml does not list ${msrv}"; exit 1; }
+      - name: Check formatting
+        run: cargo fmt --check
+      - name: Clippy (default features)
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Clippy (ring)
+        run: cargo clippy --locked --all-targets --no-default-features --features ring -- -D warnings
+      - name: Clippy (all features)
+        run: cargo clippy --locked --all-targets --all-features -- -D warnings
+      - name: Docs
+        run: cargo doc --locked --no-deps --all-features
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+  test:
+    name: test (${{ matrix.toolchain }}, ${{ matrix.tls }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # A beta regression is reported but does not block a merge.
+    continue-on-error: ${{ matrix.toolchain == 'beta' }}
     strategy:
       fail-fast: false
       matrix:
-        rust-version: ["1.75", "stable", "beta"]
-
+        toolchain: ["1.75", "stable", "beta"]
+        tls: ["aws-lc-rs", "ring"]
+        include:
+          - tls: aws-lc-rs
+            flags: ""
+          - tls: ring
+            flags: "--no-default-features --features ring"
     steps:
       - uses: actions/checkout@v7
-      - name: Set up Rust ${{ matrix.rust-version }}
-        uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: ${{ matrix.rust-version }}
-          components: rustfmt, clippy
+          persist-credentials: false
+      - name: Set up Rust ${{ matrix.toolchain }}
+        run: |
+          rustup toolchain install ${{ matrix.toolchain }} --profile minimal --no-self-update
+          rustup default ${{ matrix.toolchain }}
       - uses: Swatinem/rust-cache@v2
-      - name: Check formatting
-        if: matrix.rust-version == 'stable'
-        run: cargo fmt --check
+        with:
+          key: ${{ matrix.tls }}
+      - name: Run tests
+        run: cargo test --locked ${{ matrix.flags }}
+
+  # Each optional feature must build and pass alone, and all of them
+  # together. The 1.75 row proves rust-version for the features with the
+  # committed Cargo.lock.
+  features:
+    name: test (${{ matrix.toolchain }}, ${{ matrix.features }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain: ["stable"]
+        features: ["tower", "axum", "actix", "tracing", "log", "anyhow", "all"]
+        include:
+          - toolchain: "1.75"
+            features: "all"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Set up Rust ${{ matrix.toolchain }}
+        run: |
+          rustup toolchain install ${{ matrix.toolchain }} --profile minimal --component clippy --no-self-update
+          rustup default ${{ matrix.toolchain }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: features-${{ matrix.features }}
+      - name: Feature flags
+        id: flags
+        env:
+          FEATURES: ${{ matrix.features }}
+        run: |
+          if [ "${FEATURES}" = "all" ]; then
+            echo "flags=--all-features" >> "$GITHUB_OUTPUT"
+          else
+            echo "flags=--features ${FEATURES}" >> "$GITHUB_OUTPUT"
+          fi
       - name: Clippy
-        if: matrix.rust-version == 'stable'
-        run: cargo clippy --all-targets -- -D warnings
-      - name: Run Tests
-        run: cargo test --locked
+        if: matrix.toolchain == 'stable'
+        run: cargo clippy --locked --all-targets ${{ steps.flags.outputs.flags }} -- -D warnings
+      - name: Run tests
+        run: cargo test --locked ${{ steps.flags.outputs.flags }}
+
+  # The stack of an event depends on the build profile: an optimized build
+  # inlines functions, and without debug information it has no file names.
+  release:
+    name: test --release (debug = ${{ matrix.debug }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        debug: ["none", "line-tables-only"]
+    env:
+      CARGO_PROFILE_RELEASE_DEBUG: ${{ matrix.debug }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Set up Rust stable
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.debug }}
+      # All features: the anyhow and tracing frame selection is profile-dependent too.
+      - name: Run tests
+        run: cargo test --locked --release --all-features
+
+  package:
+    name: cargo package
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Set up Rust stable
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      # Only what a user of the crate needs: no CI or cargo configuration.
+      - name: List the packaged files
+        run: |
+          files=$(cargo package --locked --list)
+          echo "${files}"
+          if echo "${files}" | grep -E '^\.(github|cargo)/|^\.gitignore$'; then
+            echo "These files are not for the published crate: see include in Cargo.toml"
+            exit 1
+          fi
+      # Builds the crate from the packaged files, as crates.io users get it.
+      - name: Package and verify
+        run: cargo package --locked --all-features

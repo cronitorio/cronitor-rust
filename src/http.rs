@@ -3,6 +3,7 @@
 use std::thread;
 use std::time::Duration;
 
+use crate::util::with_in_sdk;
 use crate::{Client, Error, Result};
 
 /// `User-Agent` sent with every request.
@@ -32,6 +33,17 @@ impl Client {
     /// [`Client::send`] with at most `retries` retries. Requests that are not
     /// safe to repeat, such as creating a resource, pass 0.
     pub(crate) fn send_with_retries(
+        &self,
+        request: ureq::Request,
+        body: Option<&str>,
+        retries: u32,
+    ) -> Result<Response> {
+        // Pings and API calls run on the caller's thread: mark them so the
+        // logging integrations ignore the HTTP client's lines about them.
+        with_in_sdk(|| self.send_attempts(request, body, retries))
+    }
+
+    fn send_attempts(
         &self,
         request: ureq::Request,
         body: Option<&str>,
@@ -82,6 +94,43 @@ pub(crate) fn describe_transport(err: &ureq::Error) -> String {
         ureq::Error::Transport(transport) => transport.kind().to_string(),
         ureq::Error::Status(code, _) => format!("HTTP {code}"),
     }
+}
+
+/// What `ureq` prints for `err`, with the scheme, host and port in place of
+/// the URL.
+pub(crate) fn without_url(err: &ureq::Error) -> String {
+    match err {
+        ureq::Error::Transport(transport) => {
+            let mut text = String::new();
+            if let Some(url) = transport.url() {
+                text.push_str(&origin(url.as_str()));
+                text.push_str(": ");
+            }
+            text.push_str(&transport.kind().to_string());
+            if let Some(message) = transport.message() {
+                text.push_str(": ");
+                text.push_str(message);
+            }
+            if let Some(source) = std::error::Error::source(transport) {
+                text.push_str(": ");
+                text.push_str(&source.to_string());
+            }
+            text
+        }
+        ureq::Error::Status(code, response) => {
+            format!("{}: status code {code}", origin(response.get_url()))
+        }
+    }
+}
+
+/// `https://host:port` of a URL: no user, path, query or fragment.
+fn origin(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return String::new();
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority.rsplit('@').next().unwrap_or_default();
+    format!("{scheme}://{host}")
 }
 
 /// A description of `err` that is safe to log.

@@ -14,34 +14,60 @@ on:
 permissions:
   contents: write # create the release tag on workflow_dispatch
 
+# One release at a time; a release in progress is never cancelled.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
   publish:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # A manual release runs from main only.
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Set up Rust stable
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
       - name: Resolve version
         id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
           if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
-            version="${{ inputs.version }}"
+            version="${INPUT_VERSION}"
           else
             version="${GITHUB_REF_NAME#v}"
           fi
           echo "${version}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' \
             || { echo "Version ${version} is not MAJOR.MINOR.PATCH"; exit 1; }
           echo "version=${version}" >> "$GITHUB_OUTPUT"
-      - name: Check version matches Cargo.toml
+      - name: Check the commit is on main
+        run: git merge-base --is-ancestor "${GITHUB_SHA}" origin/main
+      - name: Check version matches Cargo.toml and CHANGELOG.md
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
-          [ "${{ steps.version.outputs.version }}" = "${version}" ] \
-            || { echo "Requested ${{ steps.version.outputs.version }} but Cargo.toml has ${version}"; exit 1; }
+          [ "${VERSION}" = "${version}" ] \
+            || { echo "Requested ${VERSION} but Cargo.toml has ${version}"; exit 1; }
+          grep -Fq "## [${VERSION}]" CHANGELOG.md \
+            || { echo "CHANGELOG.md has no entry for ${VERSION}"; exit 1; }
       - name: Run Tests
-        run: cargo test --locked
+        run: cargo test --locked --all-features
+      # Builds the crate from the packaged files before a tag exists.
+      - name: Package and verify
+        run: cargo package --locked
       - name: Create release tag
         if: github.event_name == 'workflow_dispatch'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          tag="v${{ steps.version.outputs.version }}"
+          tag="v${VERSION}"
           if git ls-remote --exit-code --tags origin "${tag}" >/dev/null; then
             echo "Tag ${tag} already exists"; exit 1
           fi
