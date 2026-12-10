@@ -47,8 +47,10 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Clippy (ring)
         run: cargo clippy --locked --all-targets --no-default-features --features ring -- -D warnings
+      - name: Clippy (all features)
+        run: cargo clippy --locked --all-targets --all-features -- -D warnings
       - name: Docs
-        run: cargo doc --locked --no-deps
+        run: cargo doc --locked --no-deps --all-features
         env:
           RUSTDOCFLAGS: -D warnings
 
@@ -82,6 +84,48 @@ jobs:
       - name: Run tests
         run: cargo test --locked ${{ matrix.flags }}
 
+  # Each optional feature must build and pass alone, and all of them
+  # together. The 1.75 row proves rust-version for the features with the
+  # committed Cargo.lock.
+  features:
+    name: test (${{ matrix.toolchain }}, ${{ matrix.features }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain: ["stable"]
+        features: ["anyhow", "all"]
+        include:
+          - toolchain: "1.75"
+            features: "all"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Set up Rust ${{ matrix.toolchain }}
+        run: |
+          rustup toolchain install ${{ matrix.toolchain }} --profile minimal --component clippy --no-self-update
+          rustup default ${{ matrix.toolchain }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: features-${{ matrix.features }}
+      - name: Feature flags
+        id: flags
+        env:
+          FEATURES: ${{ matrix.features }}
+        run: |
+          if [ "${FEATURES}" = "all" ]; then
+            echo "flags=--all-features" >> "$GITHUB_OUTPUT"
+          else
+            echo "flags=--features ${FEATURES}" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Clippy
+        if: matrix.toolchain == 'stable'
+        run: cargo clippy --locked --all-targets ${{ steps.flags.outputs.flags }} -- -D warnings
+      - name: Run tests
+        run: cargo test --locked ${{ steps.flags.outputs.flags }}
+
   # The stack of an event depends on the build profile: an optimized build
   # inlines functions, and without debug information it has no file names.
   release:
@@ -105,8 +149,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: release-${{ matrix.debug }}
+      # All features: the anyhow and tracing frame selection is profile-dependent too.
       - name: Run tests
-        run: cargo test --locked --release
+        run: cargo test --locked --release --all-features
 
   package:
     name: cargo package
@@ -132,4 +177,4 @@ jobs:
           fi
       # Builds the crate from the packaged files, as crates.io users get it.
       - name: Package and verify
-        run: cargo package --locked
+        run: cargo package --locked --all-features
