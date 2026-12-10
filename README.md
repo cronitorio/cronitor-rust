@@ -263,7 +263,7 @@ let client = cronitor::Client::from_env();
 client.install_panic_hook();
 ```
 
-When any thread panics, the hook sends one `fatal` unhandled event (`mechanism.type = "panic"`) containing the panic message, stack frames starting at the panic site, and the active scope on the panicking thread (including scopes bound with `bind_scope`), then waits up to 2 seconds for the queue to flush. The hook is chained before any previously installed panic hook, so the previous hook still runs for every panic. Calling `install_panic_hook()` again replaces the client used by the hook and re-arms it if another library replaced the panic hook, without double-sending.
+When any thread panics, the hook sends one `fatal` unhandled event (`mechanism.type = "panic"`) containing the panic message, stack frames starting at the panic site, and the active scope on the panicking thread (including scopes bound with `bind_scope`), then waits up to 2 seconds for the queue to flush. The hook is chained before any previously installed panic hook, so the previous hook still runs for every panic. Calling `install_panic_hook()` again replaces the client used by the hook and re-arms it if another library replaced the panic hook, without double-sending. With the global hook installed, a panic inside `Client::job` is reported even if an error with the same text was already captured in that run; without the hook, the job's panic capture skips it.
 
 #### Integrations
 

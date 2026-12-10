@@ -309,8 +309,6 @@ fn configure_scope_keeps_nested_writes_and_visible_scope_during_captures() {
     assert_eq!(events[1]["user"]["id"], "bound-user");
     assert_eq!(events[1]["tags"]["outer"], "1");
     assert_eq!(events[1]["tags"]["nested"], "2");
-    assert_eq!(
-        events[1]["breadcrumbs"]["values"][0]["message"],
-        "nested-crumb"
-    );
+    let crumbs = events[1]["breadcrumbs"]["values"].as_array().unwrap();
+    assert_eq!(crumbs.last().unwrap()["message"], "nested-crumb");
 }

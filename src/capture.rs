@@ -202,7 +202,7 @@ pub(crate) fn enter_job(
     capture_panics: bool,
 ) -> JobGuard {
     if capture_panics {
-        ensure_panic_hook(false);
+        ensure_panic_hook();
     }
     take_panic_stack();
     let frame = JobFrame {
@@ -230,17 +230,14 @@ impl Drop for JobGuard {
     }
 }
 
-/// Chain our panic hook before the previously installed hook.
-///
-/// With `force`, always chain again (used by explicit `install_panic_hook` so
-/// it re-arms even if user code replaced or wrapped the hook). Without `force`,
-/// chain only when no installed copy of our hook is still alive.
-fn ensure_panic_hook(force: bool) {
+/// Chain our panic hook before the previously installed hook when no
+/// installed copy of our hook is still alive.
+fn ensure_panic_hook() {
     if thread::panicking() {
         return;
     }
     let mut slot = active_hook().lock().unwrap_or_else(|e| e.into_inner());
-    if !force && slot.as_ref().and_then(Weak::upgrade).is_some() {
+    if slot.as_ref().and_then(Weak::upgrade).is_some() {
         return;
     }
     let token = Arc::new(());
@@ -313,25 +310,21 @@ fn on_panic(payload: &(dyn std::any::Any + Send)) {
     if let Some(client) = client {
         if client.transport.is_ready() {
             let message = panic_payload_message(payload, in_job);
-            if captured_in_job(&message) {
+            let frames = stack::frames(&backtrace, true);
+            let values = [exception_value(
+                "panic",
+                None,
+                &message,
+                Mechanism::PANIC,
+                frames,
+            )];
+            let (event_id, mut event) =
+                client.base_event(CaptureOptions::new(), Level::Fatal, None, false);
+            event.insert("exception".into(), json!({"values": values}));
+            if client.submit(event_id, event).is_some() {
+                remember_captured(&message);
+                sent = true;
                 client.transport.flush(JOB_FLUSH_TIMEOUT);
-            } else {
-                let frames = stack::frames(&backtrace, true);
-                let values = [exception_value(
-                    "panic",
-                    None,
-                    &message,
-                    Mechanism::PANIC,
-                    frames,
-                )];
-                let (event_id, mut event) =
-                    client.base_event(CaptureOptions::new(), Level::Fatal, None, false);
-                event.insert("exception".into(), json!({"values": values}));
-                if client.submit(event_id, event).is_some() {
-                    remember_captured(&message);
-                    sent = true;
-                    client.transport.flush(JOB_FLUSH_TIMEOUT);
-                }
             }
         }
     }
@@ -460,7 +453,7 @@ impl Client {
     /// library replaced it, without double-sending when chained.
     pub fn install_panic_hook(&self) {
         *panic_client().lock().unwrap_or_else(|e| e.into_inner()) = Some(self.clone());
-        ensure_panic_hook(true);
+        ensure_panic_hook();
     }
 
     /// Send an error event with its chain of [`source`](StdError::source)
