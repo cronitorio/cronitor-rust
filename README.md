@@ -352,21 +352,26 @@ cronitor-sdk = { version = "3.1", features = ["tracing"] }
 ```
 
 ```rust
+use tracing_subscriber::filter::{LevelFilter, Targets};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
 let client = cronitor::Client::from_env();
 tracing_subscriber::registry()
+    // keep `ureq` at INFO or higher: see below
+    .with(Targets::new().with_default(LevelFilter::DEBUG).with_target("ureq", LevelFilter::INFO))
     .with(tracing_subscriber::fmt::layer())
     .with(cronitor::tracing::layer(client))
     .init();
 ```
 
+Keep the `ureq` target at `INFO` or higher in every logger: `ureq`, the SDK's HTTP client, logs each request at `DEBUG` with its URL, and a ping URL holds your API key. The Cronitor layer ignores those records, but your other layers (here `fmt`) would print them.
+
 By default, `ERROR` events become Cronitor events and `WARN`/`INFO` events become breadcrumbs on the active scope. Adjust thresholds with `.event_level(tracing_core::Level::WARN)` and `.breadcrumb_level(tracing_core::Level::DEBUG)`.
 
 - **Captured fields**: `logger` is set to the event target, the `message` field becomes `message.formatted`, other fields go into `extra` (preserving JSON numbers/booleans), and `extra["tracing.location"]` records `file:line`.
 - **Error fields**: When a field named `error` is recorded as `&dyn std::error::Error`, the event includes the full `source()` chain (oldest cause first, `mechanism = { type: "tracing", handled: true }`) and the caller's stack trace with `tracing`/`tracing-subscriber`/`cronitor` frames trimmed off the top, while keeping `message.formatted`.
-- **Duplicate suppression**: `ERROR` events from `tower_http::catch_panic`, `tower_http::trace::on_failure`, and `loco_rs::controller::middleware::catch_panic` are recorded as breadcrumbs instead of events, and so is Loco's `controller_error` line for `InternalServerError`, which Loco logs after it caught a panic (the panic hook already sends the panic; a handler that returns `Error::InternalServerError` itself is only a breadcrumb too). `tower_http::trace::on_failure` is a breadcrumb as well, and nothing else captures a 5xx response from `tower` or `axum`: capture the error in the handler with `capture_error` or log it with an `error` field. Events from the `cronitor` crate itself (`cronitor` / `cronitor::*`) and logs emitted on the SDK's ingest or capture paths are ignored completely.
+- **Duplicate suppression**: `ERROR` events from `tower_http::catch_panic`, `tower_http::trace::on_failure`, and `loco_rs::controller::middleware::catch_panic` are recorded as breadcrumbs instead of events, and so is Loco's `controller_error` line for `InternalServerError`, which Loco logs after it caught a panic (the panic hook already sends the panic; a handler that returns `Error::InternalServerError` itself is only a breadcrumb too). `tower_http::trace::on_failure` is a breadcrumb as well, and nothing else captures a 5xx response from `tower` or `axum`: capture the error in the handler with `capture_error` or log it with an `error` field. Events from the `cronitor` crate itself (`cronitor` / `cronitor::*`) and from its HTTP client (`ureq` / `ureq::*`), and logs emitted while the SDK sends a ping, an API request or an event, are ignored completely. Records that come through the `log` bridge (`tracing-log`, installed by `.init()`) are judged by their own target, which is also their `logger` and breadcrumb category.
 
 ##### `log`
 
@@ -379,11 +384,16 @@ cronitor-sdk = { version = "3.1", features = ["log"] }
 
 ```rust
 let client = cronitor::Client::from_env();
-let inner = env_logger::Builder::from_default_env().build();
+// keep `ureq` at INFO or higher: its DEBUG lines hold the ping URL with the API key
+let inner = env_logger::Builder::from_default_env()
+    .filter_module("ureq", log::LevelFilter::Info)
+    .build();
 cronitor::log::Logger::new(client, inner).install()?;
 ```
 
-`install()` sets the global logger and raises `log::max_level` to at least `Info`. Every record is forwarded to the inner logger. `ERROR` records become message events (`logger` = target, `extra["log.location"]` = `file:line`), `WARN` and `INFO` records become breadcrumbs on the active scope, and records from `cronitor` / `cronitor::*` (or emitted on the SDK's ingest/capture paths) are only forwarded.
+If you use the `tracing` layer with `tracing_subscriber`'s `.init()`, `log` records already reach it through the `log` bridge: do not install `cronitor::log::Logger` as well, or each record is captured twice.
+
+`install()` sets the global logger and raises `log::max_level` to at least `Info`. Every record is forwarded to the inner logger. `ERROR` records become message events (`logger` = target, `extra["log.location"]` = `file:line`), `WARN` and `INFO` records become breadcrumbs on the active scope, and records from `cronitor` / `cronitor::*` and `ureq` / `ureq::*` (or emitted while the SDK sends a ping, an API request or an event) are only forwarded.
 
 ##### `tower` and `axum`
 
@@ -392,6 +402,8 @@ Enable `tower` for any `http::Request<B>` Tower service, or `axum` (which implie
 ```toml
 [dependencies]
 cronitor-sdk = { version = "3.1", features = ["axum"] }
+# for `CatchPanicLayer` in the example below
+tower-http = { version = "0.6", features = ["catch-panic"] }
 ```
 
 ```rust
@@ -399,13 +411,15 @@ use axum::{routing::get, Router};
 use tower_http::catch_panic::CatchPanicLayer;
 
 let client = cronitor::Client::from_env();
-client.install_panic_hook();
 
 let app = Router::new()
     .route("/orders/{id}", get(get_order))
-    .layer(cronitor::tower::CronitorLayer::new(client.clone()))
-    .layer(CatchPanicLayer::new());
+    .layer(CatchPanicLayer::new())
+    // added last, so it is the outermost layer
+    .layer(cronitor::tower::CronitorLayer::new(client.clone()));
 ```
+
+Add `CronitorLayer` last, after `CatchPanicLayer`, `TraceLayer` and the other layers: in `axum` the layer added last runs first. A layer outside it runs outside the request's scope, so what it logs (such as `CatchPanicLayer`'s "Service panicked" line) goes to the process-wide scope and then into the events of every later request.
 
 For each request, `CronitorLayer` clones the current `Scope`, attaches the HTTP `request` interface (and sets `transaction` to `METHOD /route/{param}` when `axum`'s `MatchedPath` is present), and runs the inner service future with `bind_scope`. Captures, `tracing` events, `log` records, and panics inside the request future itself (across any Tokio worker thread) see that request's isolated scope, user, and breadcrumbs without leaking to other requests or the process scope. Tasks spawned inside a handler with `tokio::spawn` do **not** inherit the bound scope, and calling `configure_scope` in an unbound spawned task writes to the **process-wide** base scope; propagate the request scope explicitly with `tokio::spawn(fut.bind_scope(Scope::current()))` (using `cronitor::{Scope, ScopeFutureExt}`). Response bodies and request bodies are never read, and 5xx responses are not automatically captured (capture errors via `tracing`, `capture_error`, or the panic hook).
 
@@ -420,37 +434,51 @@ Loco builds on `axum` and `tracing`, so enable `axum` and `tracing` together:
 cronitor-sdk = { version = "3.1", features = ["axum", "tracing"] }
 ```
 
-1. In `src/bin/main.rs`, build the `Client` and install the panic hook before calling `loco_rs::cli::main` (store the `Client` in a `OnceLock` or pass it to your hooks):
+For loco-rs 0.16 to 1.4. The example uses `tracing-subscriber` with its `env-filter` and `fmt` features.
+
+1. In the library crate (`src/app.rs`), declare a static for the `Client`, so that the hooks can read it:
 
 ```rust
 use std::sync::OnceLock;
 use cronitor::Client;
 
 pub static CRONITOR: OnceLock<Client> = OnceLock::new();
+```
+
+2. In `src/bin/main.rs`, build the `Client` (this installs the panic hook) before calling `loco_rs::cli::main`. Replace `my_app` with the name of your crate:
+
+```rust
+use cronitor::Client;
+use my_app::app::{App, CRONITOR};
+use migration::Migrator;
 
 #[tokio::main]
 async fn main() -> loco_rs::Result<()> {
     let client = Client::from_env();
-    client.install_panic_hook();
     let _ = CRONITOR.set(client.clone());
 
-    let res = loco_rs::cli::main::<App>().await;
+    // without a database: loco_rs::cli::main::<App>()
+    let res = loco_rs::cli::main::<App, Migrator>().await;
     client.flush(std::time::Duration::from_secs(2));
     res
 }
 ```
 
-2. In your `Hooks` implementation, attach `CronitorLayer` in `after_routes` (so it sees `MatchedPath` and sits inside Loco's `catch_panic` middleware) and install the `tracing` layer in `init_logger` returning `Ok(true)`:
+3. In your `Hooks` implementation in `src/app.rs`, attach `CronitorLayer` in `after_routes` (so it sees `MatchedPath` and sits inside Loco's `catch_panic` middleware) and install the `tracing` layer in `init_logger` returning `Ok(true)`. Keep `ureq` at `INFO` or higher: its `DEBUG` lines hold the ping URL with your API key.
 
 ```rust
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
+#[async_trait]
 impl Hooks for App {
-    fn init_logger(_config: &loco_rs::config::Config) -> loco_rs::Result<bool> {
+    fn init_logger(_ctx: &AppContext) -> loco_rs::Result<bool> {
         let client = CRONITOR.get().cloned().unwrap_or_else(Client::from_env);
+        let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"))
+            .add_directive("ureq=info".parse().unwrap());
         tracing_subscriber::registry()
-            .with(tracing_subscriber::EnvFilter::from_default_env())
+            .with(filter)
             .with(tracing_subscriber::fmt::layer())
             .with(cronitor::tracing::layer(client))
             .init();
