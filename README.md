@@ -546,7 +546,7 @@ Make sure the tests pass:
 **Optional:** Run integration tests against the real Cronitor API:
 
     export CRONITOR_TEST_API_KEY=your_api_key_here
-    cargo test --test integration -- --nocapture
+    cargo test --test integration -- --ignored --nocapture
 
 Make your change. Add tests for your change. Make the tests, formatting and lints pass:
 
