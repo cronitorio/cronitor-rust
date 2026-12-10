@@ -74,6 +74,9 @@ old group stops receiving events and can be resolved.
 
 ### Changed
 
+- The ingest key is sent in the `Authorization` header (`Sentry sentry_key=…`) instead of
+  `X-Sentry-Auth`. The HTTP client logs every request with its headers at `DEBUG` and hides
+  only `Authorization` and `Cookie`, so an application logging at `DEBUG` printed the key.
 - Credentials in the text of errors, messages, panics and breadcrumb messages are replaced
   with `[Filtered]` before the event is sent: `Bearer` and `Basic` tokens, URL user info,
   and `name=value` or `name: value` with the name of a credential. Cronitor removed these

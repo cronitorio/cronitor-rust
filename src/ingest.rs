@@ -819,7 +819,10 @@ impl Worker {
             .set("Content-Type", "application/x-sentry-envelope")
             .set("Content-Encoding", "gzip")
             .set("User-Agent", USER_AGENT)
-            .set("X-Sentry-Auth", &auth_header(&self.credentials.ingest_key))
+            // In `Authorization`, not `X-Sentry-Auth`: the HTTP client hides
+            // only `Authorization` and `Cookie` when it logs the request at
+            // DEBUG, so the key would be in the application's log.
+            .set("Authorization", &auth_header(&self.credentials.ingest_key))
             .send_bytes(&body);
         let response = match result {
             Ok(response) | Err(ureq::Error::Status(_, response)) => response,

@@ -172,9 +172,9 @@ pub fn envelopes(ingest_key: &str) -> Vec<Envelope> {
         .unwrap_or_else(|e| e.into_inner())
         .iter()
         .filter(|e| {
-            e.headers
-                .get("x-sentry-auth")
-                .is_some_and(|v| v.contains(&needle))
+            ["authorization", "x-sentry-auth"]
+                .iter()
+                .any(|name| e.headers.get(*name).is_some_and(|v| v.contains(&needle)))
         })
         .cloned()
         .collect()
