@@ -338,6 +338,245 @@ client.install_panic_hook();
 
 By default (with the global panic hook enabled), a panic inside `Client::job` is reported by the hook even if an error with the same text was already captured in that run, and `Client::job` does not send a second event. When opted out with `Config::with_panic_hook(false)`, the job's own panic capture sends the event instead and skips panics whose message matches an error already captured in that run.
 
+#### Integrations
+
+Each framework and logging integration is behind an optional Cargo feature so unused dependencies are not pulled into your build. The default build (and `anyhow`, `tracing`, `log`, and `tower`) requires Rust 1.75; with Cargo's MSRV resolver, `axum 0.8.4` and `actix-web 4.12.1` also build on 1.75, while the latest `axum 0.8.x` (0.8.9+) requires Rust 1.80 and the latest `actix-web 4.x` (4.22.0+) requires Rust 1.89.
+
+##### `tracing`
+
+Enable the `tracing` feature to attach `cronitor::tracing::layer(client)` to a `tracing_subscriber::Registry`:
+
+```toml
+[dependencies]
+cronitor-sdk = { version = "3.1", features = ["tracing"] }
+```
+
+```rust
+use tracing_subscriber::filter::{LevelFilter, Targets};
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
+
+let client = cronitor::Client::from_env();
+tracing_subscriber::registry()
+    // keep `ureq` at INFO or higher: see below
+    .with(Targets::new().with_default(LevelFilter::DEBUG).with_target("ureq", LevelFilter::INFO))
+    .with(tracing_subscriber::fmt::layer())
+    .with(cronitor::tracing::layer(client))
+    .init();
+```
+
+Keep the `ureq` target at `INFO` or higher in every logger: `ureq`, the SDK's HTTP client, logs each request at `DEBUG` with its URL, and a ping URL holds your API key. The Cronitor layer ignores those records, but your other layers (here `fmt`) would print them.
+
+By default, `ERROR` events become Cronitor events and `WARN`/`INFO` events become breadcrumbs on the active scope.
+
+With `send_default_pii` off (the default), e-mail, IPv4 and IPv6 addresses in the text of log records are replaced with `[Filtered]`: in breadcrumb messages, in the text fields of breadcrumbs, and in the message of an event made from a record (the `log` integration does the same). A breadcrumb field named like a credential (`api_token`, `password`, ...) is `[Filtered]`, and credentials in breadcrumb text are filtered with or without PII. Exception values and `extra` are not masked. Adjust thresholds with `.event_level(tracing_core::Level::WARN)` and `.breadcrumb_level(tracing_core::Level::DEBUG)`.
+
+- **Captured fields**: `logger` is set to the event target, the `message` field becomes `message.formatted`, other fields go into `extra` (preserving JSON numbers/booleans), and `extra["tracing.location"]` records `file:line`.
+- **Error fields**: When a field named `error` is recorded as `&dyn std::error::Error`, the event includes the full `source()` chain (oldest cause first, `mechanism = { type: "tracing", handled: true }`) and the caller's stack trace with `tracing`/`tracing-subscriber`/`cronitor` frames trimmed off the top, while keeping `message.formatted`.
+- **Duplicate suppression**: `ERROR` events from `tower_http::catch_panic`, `tower_http::trace::on_failure`, and `loco_rs::controller::middleware::catch_panic` are recorded as breadcrumbs instead of events, and so is Loco's `controller_error` line for `InternalServerError`, which Loco logs after it caught a panic (the panic hook already sends the panic; a handler that returns `Error::InternalServerError` itself is only a breadcrumb too). `tower_http::trace::on_failure` is a breadcrumb as well, and nothing else captures a 5xx response from `tower` or `axum`: capture the error in the handler with `capture_error` or log it with an `error` field. Events from the `cronitor` crate itself (`cronitor` / `cronitor::*`) and from its HTTP client (`ureq` / `ureq::*`), and logs emitted while the SDK sends a ping, an API request or an event, are ignored completely. Records that come through the `log` bridge (`tracing-log`, installed by `.init()`) are judged by their own target, which is also their `logger` and breadcrumb category.
+
+##### `log`
+
+Enable the `log` feature to wrap any `log::Log` implementation (such as `env_logger`) with `cronitor::log::Logger`:
+
+```toml
+[dependencies]
+cronitor-sdk = { version = "3.1", features = ["log"] }
+```
+
+```rust
+let client = cronitor::Client::from_env();
+// keep `ureq` at INFO or higher: its DEBUG lines hold the ping URL with the API key
+let inner = env_logger::Builder::from_default_env()
+    .filter_module("ureq", log::LevelFilter::Info)
+    .build();
+cronitor::log::Logger::new(client, inner).install()?;
+```
+
+If you use the `tracing` layer with `tracing_subscriber`'s `.init()`, `log` records already reach it through the `log` bridge: do not install `cronitor::log::Logger` as well, or each record is captured twice.
+
+`install()` sets the global logger and raises `log::max_level` to at least `Info`. Every record is forwarded to the inner logger. `ERROR` records become message events (`logger` = target, `extra["log.location"]` = `file:line`), `WARN` and `INFO` records become breadcrumbs on the active scope, and records from `cronitor` / `cronitor::*` and `ureq` / `ureq::*` (or emitted while the SDK sends a ping, an API request or an event) are only forwarded.
+
+##### `tower` and `axum`
+
+Enable `tower` for any `http::Request<B>` Tower service, or `axum` (which implies `tower`; latest `axum 0.8.x` requires Rust 1.80) to also extract `MatchedPath`, `OriginalUri`, and `ConnectInfo<SocketAddr>`:
+
+```toml
+[dependencies]
+cronitor-sdk = { version = "3.1", features = ["axum"] }
+# for `CatchPanicLayer` in the example below
+tower-http = { version = "0.6", features = ["catch-panic"] }
+```
+
+```rust
+use axum::{routing::get, Router};
+use tower_http::catch_panic::CatchPanicLayer;
+
+let client = cronitor::Client::from_env();
+
+let app = Router::new()
+    .route("/orders/{id}", get(get_order))
+    .layer(CatchPanicLayer::new())
+    // added last, so it is the outermost layer
+    .layer(cronitor::tower::CronitorLayer::new(client.clone()));
+```
+
+Add `CronitorLayer` last, after `CatchPanicLayer`, `TraceLayer` and the other layers: in `axum` the layer added last runs first. A layer outside it runs outside the request's scope, so what it logs (such as `CatchPanicLayer`'s "Service panicked" line) goes to the process-wide scope and then into the events of every later request.
+
+For each request, `CronitorLayer` clones the current `Scope`, attaches the HTTP `request` interface (and sets `transaction` to `METHOD /route/{param}` when `axum`'s `MatchedPath` is present), and runs the inner service future with `bind_scope`. Captures, `tracing` events, `log` records, and panics inside the request future itself (across any Tokio worker thread) see that request's isolated scope, user, and breadcrumbs without leaking to other requests or the process scope. Tasks spawned inside a handler with `tokio::spawn` do **not** inherit the bound scope, and calling `configure_scope` in an unbound spawned task writes to the **process-wide** base scope; propagate the request scope explicitly with `tokio::spawn(fut.bind_scope(Scope::current()))` (using `cronitor::{Scope, ScopeFutureExt}`). Response bodies and request bodies are never read, and 5xx responses are not automatically captured (capture errors via `tracing`, `capture_error`, or the panic hook).
+
+**PII and scrubbing**: Sensitive headers (`Authorization`, `Proxy-Authorization`, headers ending in `-key` or `_key`, headers containing `authorization`, `authentication`, `token`, `secret`, `password`, `passwd`, `api-key`, `apikey`, `api_key`, `private_key`, `privatekey`, `access_key`, `accesskey`, `jwt`, `bearer`, `session`, `csrf`, `xsrf`, `signature`, `credential`, or the whole token `auth`) and sensitive query parameters (same substrings plus exact `pwd`, `key`, `sig`, `code`, and `otp`, matched after percent-decoding) are always replaced with `[Filtered]`, and so are headers, query parameters and cookies named `otp`, `pin` or `ssn` (as a word: `X-User-Pin`, not `X-Spinner`). With `send_default_pii` off, the value of every query parameter is `[Filtered]` and only the names are sent (`?email=[Filtered]&page=[Filtered]`). A header whose value is a URL (`Referer`, `Origin`, `Location`, ...) has its query filtered the same way and its user info replaced with `[Filtered]`. Header, cookie and query values are cut to 4000 characters. Request `url` never includes the query string. By default (`Config::send_default_pii() == false`), `Cookie`, `Set-Cookie`, `Forwarded`, `X-Envoy-External-Address`, and client-IP/forwarding headers (`X-Forwarded-For`, `X-Real-IP`, `CF-Connecting-IP`, `True-Client-IP`, `X-Client-IP`, `X-Cluster-Client-IP`, `Fastly-Client-IP`, `X-Original-Forwarded-For`, or any header containing `client-ip`/`forwarded-for` or ending in `-ip`) are dropped and client IPs are omitted. Opt in with `Config::from_env().with_send_default_pii(true)` to keep those headers, send parsed `request.cookies` (with sensitive cookie values `[Filtered]`), send `request.env.REMOTE_ADDR`, and populate `user.ip_address` on the event when a user is set on the scope without an explicit IP.
+
+##### Loco (`loco-rs`)
+
+Loco builds on `axum` and `tracing`, so enable `axum` and `tracing` together:
+
+```toml
+[dependencies]
+cronitor-sdk = { version = "3.1", features = ["axum", "tracing"] }
+```
+
+For loco-rs 0.16 to 1.4. The example uses `tracing-subscriber` with its `env-filter` and `fmt` features.
+
+1. In the library crate (`src/app.rs`), declare a static for the `Client`, so that the hooks can read it:
+
+```rust
+use std::sync::OnceLock;
+use cronitor::Client;
+
+pub static CRONITOR: OnceLock<Client> = OnceLock::new();
+```
+
+2. In `src/bin/main.rs`, build the `Client` (this installs the panic hook) before calling `loco_rs::cli::main`. Replace `my_app` with the name of your crate:
+
+```rust
+use cronitor::Client;
+use my_app::app::{App, CRONITOR};
+use migration::Migrator;
+
+#[tokio::main]
+async fn main() -> loco_rs::Result<()> {
+    let client = Client::from_env();
+    let _ = CRONITOR.set(client.clone());
+
+    // without a database: loco_rs::cli::main::<App>()
+    let res = loco_rs::cli::main::<App, Migrator>().await;
+    client.flush(std::time::Duration::from_secs(2));
+    res
+}
+```
+
+3. In your `Hooks` implementation in `src/app.rs`, attach `CronitorLayer` in `after_routes` (so it sees `MatchedPath` and sits inside Loco's `catch_panic` middleware) and install the `tracing` layer in `init_logger` returning `Ok(true)`. Keep `ureq` at `INFO` or higher: its `DEBUG` lines hold the ping URL with your API key.
+
+```rust
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
+
+#[async_trait]
+impl Hooks for App {
+    fn init_logger(_ctx: &AppContext) -> loco_rs::Result<bool> {
+        let client = CRONITOR.get().cloned().unwrap_or_else(Client::from_env);
+        let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"))
+            .add_directive("ureq=info".parse().unwrap());
+        tracing_subscriber::registry()
+            .with(filter)
+            .with(tracing_subscriber::fmt::layer())
+            .with(cronitor::tracing::layer(client))
+            .init();
+        Ok(true)
+    }
+
+    async fn after_routes(router: axum::Router, _ctx: &AppContext) -> loco_rs::Result<axum::Router> {
+        let client = CRONITOR.get().cloned().unwrap_or_else(Client::from_env);
+        Ok(router.layer(cronitor::tower::CronitorLayer::new(client)))
+    }
+}
+```
+
+Loco logs unhandled controller errors with `tracing::error!(error.msg = %err, error.details = ?err, "controller_error")`. When a `tracing` event has no `error` error-field but carries a string `error.msg` field, `cronitor::tracing` automatically converts it into an exception with `type` = the event message (`"controller_error"`), `value` = `error.msg`, `module` = event target, and `error.details` in `extra`, so distinct controller errors group separately instead of collapsing into one `"controller_error"` message. As with `tower`/`axum`, tasks spawned with `tokio::spawn` inside a controller have no bound scope (calling `configure_scope` there mutates the process-wide scope); wrap spawned futures with `tokio::spawn(fut.bind_scope(Scope::current()))`.
+
+##### Laravel (`laravel-rust`)
+
+Laravel Rust (`laravel/rust`, framework crate `laravel-rust`) builds on `axum` and `tracing`, so enable `axum` and `tracing`:
+
+```toml
+[dependencies]
+cronitor-sdk = { version = "3.1", features = ["axum", "tracing"] }
+```
+
+Use Laravel's error reporter (`errors.report_all`) rather than the `tracing` layer. Laravel logs each server failure at the `error` level on target `laravel::errors` with the message, `type`, `location` and `causes` as plain fields and no `error` field, so a `tracing` layer only produces a message event. The reporter receives the `laravel::Error` itself, with its cause chain:
+
+```rust
+// src/app.rs
+use cronitor::Client;
+use laravel::http::layer;
+use laravel::prelude::*;
+
+pub fn configure() -> laravel::foundation::ApplicationBuilder {
+    let client = Client::from_env();
+
+    let web_layer = layer(cronitor::tower::CronitorLayer::new(client.clone()));
+    let api_layer = web_layer.clone();
+    let reporter = client.clone();
+    Application::configure()
+        // In the `web` and `api` groups (after routing), so the matched route is known.
+        .with_middleware(move |middleware, _| {
+            middleware.web(move |group| {
+                group.append(web_layer);
+            });
+            middleware.api(move |group| {
+                group.append(api_layer);
+            });
+        })
+        .with_errors(move |errors, _| {
+            errors.report_all(move |error| {
+                if let Some(root) = error.chain().next() {
+                    reporter.capture_error(root, cronitor::CaptureOptions::new());
+                }
+            });
+        })
+        .with_services(move |app| {
+            app.singleton(move |_| {
+                let client = client.clone();
+                async move { Ok(client) }
+            });
+        })
+}
+```
+
+Laravel catches handler panics itself and turns them into a `laravel::errors::panic::Panic` error that it reports. While it catches them it silences the previously installed panic hooks, so the Cronitor panic hook (on by default) does not see handler panics; the reporter above sends them once, as a handled `Panic` exception. Panics outside request handling still reach the panic hook.
+
+##### `actix-web`
+
+Enable the `actix` feature (latest `actix-web 4.x` requires Rust 1.89; `4.12.1` builds on Rust 1.75) and register `cronitor::actix::Cronitor` with `App::wrap`:
+
+```toml
+[dependencies]
+cronitor-sdk = { version = "3.1", features = ["actix"] }
+```
+
+```rust
+use actix_web::{web, App, HttpServer};
+
+let client = cronitor::Client::from_env();
+client.install_panic_hook();
+
+HttpServer::new(move || {
+    App::new()
+        .wrap(
+            cronitor::actix::Cronitor::new(client.clone())
+                .with_error_type::<AppError>(), // optional: walk custom ResponseError::source() chains
+        )
+        .route("/orders/{id}", web::get().to(get_order))
+})
+.bind(("127.0.0.1", 8080))?
+.run()
+.await?;
+```
+
+For each request, the middleware binds an isolated `Scope` carrying the same scrubbed `request` interface and `with_send_default_pii` rules as `tower` (using `req.peer_addr()` and `req.connection_info()`), sets `transaction` to `METHOD {match_pattern}` when known, and automatically captures 5xx responses carrying an `actix_web::Error` (`mechanism = { type: "actix", handled: false }`, level `error`). Because `actix_web::Error::source()` always returns `None`, only `Box<dyn std::error::Error>` and `std::io::Error` causes are walked automatically; call `.with_error_type::<T>()` (for any `T: ResponseError + std::error::Error + 'static`) to downcast your custom error types via `err.as_error::<T>()` and include their `source()` chain. Tasks spawned inside a handler with `actix_web::rt::spawn` / `actix::rt::spawn` do **not** inherit the bound scope, and calling `configure_scope` there writes to the **process-wide** base scope; propagate the request scope explicitly with `actix::rt::spawn(fut.bind_scope(Scope::current()))`. 4xx client errors are ignored, request bodies are never read, and handler panics are captured by the panic hook with the request and transaction attached.
+
 #### Errors inside `Client::job`
 
 When a job returns an `Err`, the `fail` ping is sent first and an unhandled `error` event follows, bound to the same monitor and run series, with the error's type name, `Display` text and the stack of the code that called the job. When a job panics, one unhandled `fatal` event is sent with the panic message (or `"job panicked"` for non-string payloads) and the stack at the panic, bound to the same monitor and run series, and the job sends its `fail` ping and resumes the panic unchanged: by default the global panic hook installed by `Client::new` sends that event (and `Client::job` skips sending a duplicate); if you opt out with `Config::with_panic_hook(false)`, the job's own panic capture sends it after the `fail` ping instead. In both cases the job waits up to 2 seconds for the event after the `fail` ping, so it is not lost if the process exits right after. Without an ingest key the job does nothing new.
@@ -618,6 +857,7 @@ let client = Client::new(config);
 | `release`      | `CRONITOR_RELEASE`     | none                        |
 | `capture_exceptions` | none             | `true`                      |
 | `panic_hook`   | none                   | `true`                      |
+| `send_default_pii`   | none             | `false`                     |
 | `in_app_include` | none                 | empty                       |
 | `in_app_exclude` | none                 | empty                       |
 

@@ -31,8 +31,9 @@ pub const DEFAULT_INGEST_TIMEOUT: Duration = Duration::from_secs(5);
 /// | `ingest_timeout` | `CRONITOR_INGEST_TIMEOUT` (seconds, default 5) |
 /// | `release`     | `CRONITOR_RELEASE`     |
 ///
-/// `capture_exceptions` and `panic_hook` (both default `true`),
-/// `in_app_include` and `in_app_exclude` have no environment variable.
+/// `capture_exceptions` and `panic_hook` (both default `true`), `send_default_pii`
+/// (default `false`), `in_app_include`, `in_app_exclude` and `before_send` have no
+/// environment variable.
 ///
 /// Settings can also be set in code with the builder-style methods.
 ///
@@ -49,6 +50,7 @@ pub struct Config {
     ingest_timeout: Duration,
     release: Option<String>,
     capture_exceptions: bool,
+    send_default_pii: bool,
     panic_hook: bool,
     in_app_include: Vec<String>,
     in_app_exclude: Vec<String>,
@@ -76,6 +78,7 @@ impl Config {
             ingest_timeout: DEFAULT_INGEST_TIMEOUT,
             release: None,
             capture_exceptions: true,
+            send_default_pii: false,
             panic_hook: true,
             in_app_include: Vec::new(),
             in_app_exclude: Vec::new(),
@@ -108,6 +111,7 @@ impl Config {
                 .unwrap_or(DEFAULT_INGEST_TIMEOUT),
             release: env_var("CRONITOR_RELEASE"),
             capture_exceptions: true,
+            send_default_pii: false,
             panic_hook: true,
             in_app_include: Vec::new(),
             in_app_exclude: Vec::new(),
@@ -183,6 +187,14 @@ impl Config {
     /// overrides it for one job.
     pub fn with_capture_exceptions(mut self, capture_exceptions: bool) -> Self {
         self.capture_exceptions = capture_exceptions;
+        self
+    }
+
+    /// Whether HTTP request integrations include personally identifiable
+    /// information such as cookies, forwarding headers, and client IP
+    /// addresses (default `false`).
+    pub fn with_send_default_pii(mut self, send_default_pii: bool) -> Self {
+        self.send_default_pii = send_default_pii;
         self
     }
 
@@ -327,6 +339,11 @@ impl Config {
     /// Whether failed jobs are captured by default.
     pub fn capture_exceptions(&self) -> bool {
         self.capture_exceptions
+    }
+
+    /// Whether HTTP request integrations include default PII.
+    pub fn send_default_pii(&self) -> bool {
+        self.send_default_pii
     }
 
     /// Whether [`crate::Client::new`] installs the process-wide panic hook.

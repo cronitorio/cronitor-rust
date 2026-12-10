@@ -38,6 +38,22 @@ create the client with `Config::with_panic_hook(false)`.
 - Optional `anyhow` Cargo feature adding `Client::capture_anyhow` and
   `Monitor::capture_anyhow`, preserving `error.chain()` and using the error's own captured
   backtrace when available (e.g. with `RUST_LIB_BACKTRACE=1`).
+- `Config::with_send_default_pii` / `Config::send_default_pii` (default `false`) controlling
+  whether HTTP request integrations include cookies, forwarding headers, `env.REMOTE_ADDR`,
+  and automatic `user.ip_address`.
+- Optional `tracing` Cargo feature (`cronitor::tracing::layer` / `CronitorLayer`) capturing
+  `tracing` events and breadcrumbs, with `error` field exception chains (stack trimmed to
+  the caller), Loco `error.msg` controller error mapping, and duplicate-target suppression.
+- Optional `log` Cargo feature (`cronitor::log::Logger`) wrapping any `log::Log` to capture
+  `ERROR` records as events and `WARN`/`INFO` records as breadcrumbs while forwarding all
+  records.
+- Optional `tower` and `axum` Cargo features (`cronitor::tower::CronitorLayer` /
+  `CronitorService`) binding per-request isolated scopes with scrubbed request metadata,
+  sensitive header/query filtering, and `axum` `MatchedPath` transactions and `ConnectInfo`
+  client IPs.
+- Optional `actix` Cargo feature (`cronitor::actix::Cronitor`) providing an `actix-web`
+  middleware that binds per-request scopes with scrubbed request metadata and route
+  transactions and captures 5xx `actix_web::Error` responses.
 - `Config::with_in_app_include` and `Config::with_in_app_exclude` take module path
   prefixes (`"mylib"`, `"myapp::generated"`) whose frames are, or are not, the
   application's, whatever the default rule says. Include wins over exclude. In a build
@@ -78,6 +94,16 @@ create the client with `Config::with_panic_hook(false)`.
   group for every id.
 
 ### Changed
+
+- `tracing` and `log`: with `send_default_pii` off, e-mail and IP addresses in breadcrumb
+  messages, breadcrumb text fields and messages of events made from log records are
+  `[Filtered]`. Breadcrumb fields named like credentials are `[Filtered]`, and credentials
+  in breadcrumb field text are filtered.
+
+- HTTP request data (`tower`, `axum`, `actix`): with `send_default_pii` off, every query
+  value is `[Filtered]` and only the names are sent. Header values that are URLs
+  (`Referer`, ...) get the same query filter and lose their user info. `otp`, `pin` and
+  `ssn` are credential names. Header, cookie and query values are cut to 4000 characters.
 
 - The ingest key is sent in the `Authorization` header (`Sentry sentry_key=…`) instead of
   `X-Sentry-Auth`. The HTTP client logs every request with its headers at `DEBUG` and hides

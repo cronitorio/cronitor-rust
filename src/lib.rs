@@ -53,12 +53,25 @@ mod http;
 mod ingest;
 mod job;
 mod monitor;
+#[cfg(any(feature = "tracing", feature = "log"))]
+mod pii;
+#[cfg(any(feature = "tower", feature = "actix"))]
+mod request;
 mod scope;
 mod scrub;
 mod stack;
 mod tls;
 mod util;
 mod yaml_config;
+
+#[cfg(feature = "actix")]
+pub mod actix;
+#[cfg(feature = "log")]
+pub mod log;
+#[cfg(feature = "tower")]
+pub mod tower;
+#[cfg(feature = "tracing")]
+pub mod tracing;
 
 pub use api::{ListOptions, PutOptions};
 pub use before_send::{EventHint, EventKind};

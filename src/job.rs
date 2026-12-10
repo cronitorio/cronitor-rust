@@ -9,7 +9,7 @@ use crate::capture::{enter_job, Failure, PanicId, SCRUB_LIMIT};
 use crate::http::describe;
 use crate::monitor::unix_time;
 use crate::scrub::scrubbed;
-use crate::util::{causes_text, display_text};
+use crate::util::{causes_text, display_text, with_in_sdk};
 use crate::{Client, Monitor, PingOptions, PutOptions, Result, State};
 
 /// Longest message sent with a `complete` or `fail` ping, in characters.
@@ -256,9 +256,11 @@ fn send_ping(monitor: &Monitor, options: PingOptions) {
         if let Some(api_key) = monitor.api_key().filter(|k| !k.is_empty()) {
             reason = reason.replace(api_key, "<api key>");
         }
-        log::error!(
-            "Cronitor could not send the {state} ping for '{}': {reason}",
-            monitor.key()
-        );
+        with_in_sdk(|| {
+            log::error!(
+                "Cronitor could not send the {state} ping for '{}': {reason}",
+                monitor.key()
+            );
+        });
     }
 }

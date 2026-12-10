@@ -35,6 +35,13 @@ default = ["aws-lc-rs"]
 aws-lc-rs = ["rustls/aws_lc_rs", "rustls/prefer-post-quantum"]
 ring = ["rustls/ring"]
 anyhow = ["dep:anyhow"]
+tracing = ["dep:tracing-core", "dep:tracing-subscriber"]
+log = ["log/std"]
+tower = ["dep:http", "dep:tower-layer", "dep:tower-service"]
+# The `axum` feature is optional. axum 0.8.9+ requires Rust 1.80, so enabling `axum`
+# raises the effective compiler floor above the crate MSRV of 1.75 (see README).
+axum = ["tower", "dep:axum"]
+actix = ["dep:actix-web"]
 
 [dependencies]
 ureq = { version = "2.10", default-features = false, features = ["json", "gzip"] }
@@ -49,7 +56,19 @@ hostname = "0.4"
 flate2 = "1"
 pin-project-lite = "0.2"
 anyhow = { version = "1", optional = true }
+tracing-core = { version = "0.1", optional = true }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"], optional = true }
+http = { version = "1", optional = true }
+tower-layer = { version = "0.3", optional = true }
+tower-service = { version = "0.3", optional = true }
+axum = { version = "0.8", default-features = false, features = ["matched-path", "original-uri", "tokio"], optional = true }
+actix-web = { version = "4", default-features = false, optional = true }
 
 [dev-dependencies]
 httpmock = "0.7"
 env_logger = "0.11"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["catch-panic"] }
+tracing = "0.1"
+tracing-log = "0.2"

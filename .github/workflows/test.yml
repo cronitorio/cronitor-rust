@@ -95,7 +95,7 @@ jobs:
       fail-fast: false
       matrix:
         toolchain: ["stable"]
-        features: ["anyhow", "all"]
+        features: ["tower", "axum", "actix", "tracing", "log", "anyhow", "all"]
         include:
           - toolchain: "1.75"
             features: "all"

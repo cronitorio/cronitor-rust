@@ -20,7 +20,7 @@ use serde_json::{json, Map, Value};
 use crate::before_send::{BeforeSend, EventHint, EventKind};
 use crate::http::{describe_transport, USER_AGENT};
 use crate::stack::Recorded;
-use crate::util::Secret;
+use crate::util::{with_in_sdk, Secret};
 use crate::Config;
 
 pub(crate) const SDK_NAME: &str = "cronitor-rust";
@@ -749,46 +749,49 @@ impl Worker {
     }
 
     fn run(mut self, queue: Receiver<Item>) {
-        for item in queue {
-            match item {
-                Item::Event {
-                    event_id,
-                    event,
-                    stack,
-                    size,
-                    kind,
-                } => {
-                    self.queued_bytes.fetch_sub(size, Ordering::Relaxed);
-                    // a panic that is caught here is not one for the panic hook
-                    let accepted = crate::util::with_sdk_formatting(|| {
-                        panic::catch_unwind(AssertUnwindSafe(|| {
-                            let event = with_stack(event, stack);
-                            // dropped by the hook: not sent, and not lost
-                            let Some(event) = self.before_send(event, kind) else {
-                                return true;
-                            };
-                            let payload = event_bytes(event);
-                            payload.is_some_and(|payload| self.deliver(&event_id, &payload))
-                        }))
-                    });
-                    if accepted.is_err() {
-                        log::warn!(
-                            "Cronitor could not send an envelope: the ingest thread panicked."
-                        );
+        // what this thread logs is the SDK's own: the logging integrations skip it
+        with_in_sdk(|| {
+            for item in queue {
+                match item {
+                    Item::Event {
+                        event_id,
+                        event,
+                        stack,
+                        size,
+                        kind,
+                    } => {
+                        self.queued_bytes.fetch_sub(size, Ordering::Relaxed);
+                        // a panic that is caught here is not one for the panic hook
+                        let accepted = crate::util::with_sdk_formatting(|| {
+                            panic::catch_unwind(AssertUnwindSafe(|| {
+                                let event = with_stack(event, stack);
+                                // dropped by the hook: not sent, and not lost
+                                let Some(event) = self.before_send(event, kind) else {
+                                    return true;
+                                };
+                                let payload = event_bytes(event);
+                                payload.is_some_and(|payload| self.deliver(&event_id, &payload))
+                            }))
+                        });
+                        if accepted.is_err() {
+                            log::warn!(
+                                "Cronitor could not send an envelope: the ingest thread panicked."
+                            );
+                        }
+                        if !accepted.unwrap_or(false) {
+                            self.lost.fetch_add(1, Ordering::Relaxed);
+                        }
                     }
-                    if !accepted.unwrap_or(false) {
-                        self.lost.fetch_add(1, Ordering::Relaxed);
+                    Item::Flush { done, report } => {
+                        let lost = match report {
+                            true => self.lost.swap(0, Ordering::Relaxed),
+                            false => 0,
+                        };
+                        let _ = done.send(lost == 0);
                     }
-                }
-                Item::Flush { done, report } => {
-                    let lost = match report {
-                        true => self.lost.swap(0, Ordering::Relaxed),
-                        false => 0,
-                    };
-                    let _ = done.send(lost == 0);
                 }
             }
-        }
+        });
     }
 
     /// Send one event, or drop it while rate limited. True when Cronitor

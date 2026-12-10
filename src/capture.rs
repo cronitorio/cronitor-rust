@@ -24,7 +24,7 @@ use crate::ingest::{format_timestamp, sdk_info, TRIMMED};
 use crate::scope::{Breadcrumb, Scope, User};
 use crate::scrub::scrubbed;
 use crate::stack::{self, Recorded};
-use crate::util::{display_text, in_sdk_formatting, truncate, with_sdk_formatting};
+use crate::util::{display_text, in_sdk_formatting, truncate, with_in_sdk, with_sdk_formatting};
 use crate::{Client, Monitor};
 
 const MONITOR_TAG: &str = "cronitor.monitor";
@@ -43,7 +43,7 @@ const MAX_FINGERPRINT_PART_LENGTH: usize = 1024;
 pub(crate) const MAX_FIELD_LENGTH: usize = 255;
 const MAX_TYPE_LENGTH: usize = 128;
 const MAX_MECHANISM_LENGTH: usize = 64;
-const MAX_CHAINED_ERRORS: usize = 10;
+pub(crate) const MAX_CHAINED_ERRORS: usize = 10;
 /// How many captured errors one job run remembers, to not send them twice.
 const MAX_REMEMBERED_CAPTURES: usize = 1000;
 /// How long a failed job waits for its event to be sent.
@@ -399,6 +399,11 @@ fn hook_waits(thread_name: Option<&str>, job_waits: bool) -> bool {
 /// panic. Without one, inside a job that captures its failure, it records
 /// the stack for [`Client::capture_job_failure`], which then sends the event.
 fn on_panic(payload: &(dyn Any + Send)) {
+    // what the hook logs is the SDK's own: the logging integrations skip it
+    with_in_sdk(|| on_panic_inner(payload));
+}
+
+fn on_panic_inner(payload: &(dyn Any + Send)) {
     if in_sdk_formatting() {
         return;
     }
@@ -557,6 +562,16 @@ impl Mechanism {
     /// A panic captured by the global panic hook.
     const PANIC: Self = Self {
         kind: "panic",
+        handled: false,
+    };
+    #[cfg(feature = "tracing")]
+    pub(crate) const TRACING: Self = Self {
+        kind: "tracing",
+        handled: true,
+    };
+    #[cfg(feature = "actix")]
+    pub(crate) const ACTIX: Self = Self {
+        kind: "actix",
         handled: false,
     };
 }
@@ -793,6 +808,60 @@ impl Client {
             .then_some(event_id)
     }
 
+    #[cfg(any(feature = "tracing", feature = "log", feature = "actix"))]
+    /// Captures an event made by an integration (a log record, a `tracing`
+    /// event or an actix error). With `tracing_stack` the stack of the caller goes to the newest
+    /// exception, without the frames of `tracing` and of this crate.
+    pub(crate) fn capture_integration_event(
+        &self,
+        level: Level,
+        logger: Option<&str>,
+        message: Option<&str>,
+        extra: Map<String, Value>,
+        exceptions: Option<Vec<Value>>,
+        tracing_stack: bool,
+    ) -> Option<String> {
+        guarded(|| {
+            if !self.transport.ready() {
+                return None;
+            }
+            let mut options = CaptureOptions::new().level(level);
+            for (key, value) in extra {
+                options = options.extra(key, value);
+            }
+            let unhandled = exceptions
+                .iter()
+                .flatten()
+                .any(|value| value.pointer("/mechanism/handled") == Some(&Value::Bool(false)));
+            let (event_id, mut event) = self.base_event(options, level, None, !unhandled);
+            if let Some(logger) = logger {
+                event.insert("logger".into(), json!(truncate(logger, MAX_FIELD_LENGTH)));
+            }
+            if let Some(message) = message {
+                event.insert(
+                    "message".into(),
+                    json!({"formatted": scrubbed(message, SCRUB_LIMIT, MAX_MESSAGE_LENGTH)}),
+                );
+            }
+            let mut kind = EventKind::Message;
+            let mut has_exceptions = false;
+            if let Some(values) = exceptions.filter(|v| !v.is_empty()) {
+                event.insert("exception".into(), json!({"values": values}));
+                kind = EventKind::Error;
+                has_exceptions = true;
+            }
+            #[cfg(feature = "tracing")]
+            let stack = (tracing_stack && has_exceptions)
+                .then(|| Recorded::of_tracing(stack::Rules::new(&self.config)));
+            #[cfg(not(feature = "tracing"))]
+            let stack = {
+                let _ = (tracing_stack, has_exceptions);
+                None
+            };
+            self.submit(event_id, event, stack, kind)
+        })
+    }
+
     /// The fields every event has. `bound` is the key and environment of the
     /// [`Monitor`] the capture was made through.
     fn base_event(
@@ -890,7 +959,17 @@ impl Client {
         event.insert("extra".into(), Value::Object(extra));
         event.insert("contexts".into(), Value::Object(contexts));
         event.insert("sdk".into(), sdk_info());
-        if let Some(user) = scope.user().and_then(User::to_value) {
+        let mut user = scope.user().and_then(User::to_value);
+        if self.config.send_default_pii() {
+            if let Some(ip) = scope.client_ip() {
+                if let Some(Value::Object(ref mut map)) = user {
+                    map.entry("ip_address".to_string()).or_insert_with(|| {
+                        Value::String(truncate(ip, MAX_FIELD_LENGTH).to_string())
+                    });
+                }
+            }
+        }
+        if let Some(user) = user {
             event.insert("user".into(), user);
         }
         if !scope.breadcrumbs().is_empty() {
@@ -1013,14 +1092,23 @@ impl Monitor {
 
 /// Run a capture so that a panic inside it never reaches the application.
 fn guarded(capture: impl FnOnce() -> Option<String>) -> Option<String> {
-    with_sdk_formatting(|| panic::catch_unwind(AssertUnwindSafe(capture))).unwrap_or_else(|_| {
-        log::warn!("Cronitor could not capture an event: the capture panicked.");
-        None
+    with_in_sdk(|| {
+        with_sdk_formatting(|| panic::catch_unwind(AssertUnwindSafe(capture))).unwrap_or_else(
+            |_| {
+                log::warn!("Cronitor could not capture an event: the capture panicked.");
+                None
+            },
+        )
     })
 }
 
 /// One entry of `exception.values`, without its stack.
-fn exception_value(name: &str, module: Option<&str>, value: &str, mechanism: Mechanism) -> Value {
+pub(crate) fn exception_value(
+    name: &str,
+    module: Option<&str>,
+    value: &str,
+    mechanism: Mechanism,
+) -> Value {
     let mut out = Map::new();
     out.insert("type".into(), json!(truncate(name, MAX_TYPE_LENGTH)));
     out.insert(
@@ -1139,7 +1227,7 @@ fn leading_type_word(text: &str) -> String {
 
 /// The name of the type or of the enum variant that an error's `Debug` form
 /// starts with, or `Error`: see [`leading_type_word`].
-fn debug_type_name<E: Debug + ?Sized>(error: &E) -> String {
+pub(crate) fn debug_type_name<E: Debug + ?Sized>(error: &E) -> String {
     let (prefix, _) = debug_prefix(error, 2 * MAX_TYPE_LENGTH);
     leading_type_word(&prefix)
 }

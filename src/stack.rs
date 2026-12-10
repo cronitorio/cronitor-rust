@@ -337,6 +337,10 @@ enum Kind {
     /// `std::backtrace` and of the `?` conversion are on top.
     #[cfg_attr(not(feature = "anyhow"), allow(dead_code))]
     Anyhow,
+    /// In the `tracing` layer: the frames of `tracing`, `tracing_core`,
+    /// `tracing_subscriber`, `tracing_log` and of this crate are on top.
+    #[cfg_attr(not(feature = "tracing"), allow(dead_code))]
+    Tracing,
 }
 
 impl Recorded {
@@ -354,6 +358,16 @@ impl Recorded {
         Self {
             stack: Stack::Walked(backtrace),
             kind: Kind::Panic,
+            rules,
+        }
+    }
+
+    /// The stack of the code that emitted a `tracing` event.
+    #[cfg(feature = "tracing")]
+    pub(crate) fn of_tracing(rules: Rules) -> Self {
+        Self {
+            stack: Stack::Walked(Backtrace::force_capture()),
+            kind: Kind::Tracing,
             rules,
         }
     }
@@ -495,6 +509,31 @@ fn is_anyhow(frame: &Frame) -> bool {
     named || frame.path.as_deref().and_then(package_of).as_deref() == Some("anyhow")
 }
 
+/// True for a frame of the `tracing` crates, by its name or by its file: a
+/// build with line tables only names `event`, not `tracing_core::event`.
+fn is_tracing(frame: &Frame) -> bool {
+    const CRATES: [&str; 4] = [
+        "tracing",
+        "tracing_core",
+        "tracing_subscriber",
+        "tracing_log",
+    ];
+    let path = frame
+        .raw
+        .trim_start_matches(['<', '&'])
+        .trim_start_matches("dyn ")
+        .trim_start_matches("mut ");
+    let named = CRATES.iter().any(|krate| {
+        path.strip_prefix(krate)
+            .is_some_and(|rest| rest.starts_with("::"))
+    });
+    let package = frame.path.as_deref().and_then(package_of);
+    named
+        || package
+            .as_deref()
+            .is_some_and(|package| CRATES.contains(&package.replace('-', "_").as_str()))
+}
+
 /// True for a frame between the code that made an `anyhow::Error` and
 /// `anyhow` itself: `std::backtrace`, and the conversion that `?` and
 /// `.into()` call.
@@ -528,8 +567,13 @@ fn select(mut frames: Vec<Frame>, kind: Kind) -> Vec<Frame> {
     // The newest frames of a capture are this crate's, with standard library
     // frames such as `catch_unwind::<cronitor::..>` and `__rust_try` between them.
     // The newest frames of an `anyhow` backtrace are those that made the error.
-    let made_the_error = |frame: &Frame| {
-        kind == Kind::Anyhow && (is_anyhow(frame) || (!frame.in_app && is_error_plumbing(frame)))
+    // The newest frames of a `tracing` event are the dispatch of `tracing`
+    // to the layer; generic frames of other crates between them name
+    // `tracing` in their type parameters.
+    let made_the_error = |frame: &Frame| match kind {
+        Kind::Anyhow => is_anyhow(frame) || (!frame.in_app && is_error_plumbing(frame)),
+        Kind::Tracing => is_tracing(frame) || (!frame.in_app && frame.raw.contains("tracing")),
+        _ => false,
     };
     let mut own = None;
     for (index, frame) in frames.iter().enumerate() {
