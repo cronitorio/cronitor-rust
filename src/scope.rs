@@ -20,7 +20,7 @@ use crate::capture::{json_safe, Level, MAX_FIELD_LENGTH, MAX_MESSAGE_LENGTH};
 use crate::ingest::format_timestamp;
 use crate::util::truncate;
 
-const MAX_BREADCRUMBS: usize = 100;
+const MAX_BREADCRUMBS: usize = 50;
 
 static BASE_SCOPE: OnceLock<Mutex<Scope>> = OnceLock::new();
 
@@ -324,7 +324,7 @@ impl Scope {
         self.contexts.insert(name, value);
     }
 
-    /// Append a breadcrumb, keeping at most the newest 100.
+    /// Append a breadcrumb, keeping at most the newest 50, as many as Cronitor stores.
     pub fn add_breadcrumb(&mut self, breadcrumb: Breadcrumb) {
         if let Some(ops) = &mut self.ops {
             ops.push((next_op_seq(), ScopeOp::AddBreadcrumb(breadcrumb.clone())));

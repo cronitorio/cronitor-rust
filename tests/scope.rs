@@ -124,14 +124,15 @@ fn scope_merge_precedence_default_contexts_and_breadcrumbs() {
     assert_eq!(base["contexts"]["custom"], json!({"flag": true}));
 
     let crumbs = base["breadcrumbs"]["values"].as_array().unwrap();
-    assert_eq!(crumbs.len(), 100);
-    assert_eq!(crumbs[0]["message"], "crumb-5");
+    // the server stores the newest 50
+    assert_eq!(crumbs.len(), 50);
+    assert_eq!(crumbs[0]["message"], "crumb-55");
     assert_eq!(crumbs[0]["type"], "default");
     assert_eq!(crumbs[0]["category"], "step");
     assert_eq!(crumbs[0]["level"], "info");
-    assert_eq!(crumbs[0]["data"], json!({"idx": 5}));
+    assert_eq!(crumbs[0]["data"], json!({"idx": 55}));
     assert!(crumbs[0]["timestamp"].as_str().unwrap().ends_with('Z'));
-    assert_eq!(crumbs[99]["message"], "crumb-104");
+    assert_eq!(crumbs[49]["message"], "crumb-104");
 
     let overridden = &events[1];
     assert_eq!(overridden["level"], "error");

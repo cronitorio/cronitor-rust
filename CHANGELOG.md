@@ -16,7 +16,7 @@ old group stops receiving events and can be resolved.
 - Scopes for attaching contextual data to captured events: `Scope`, `User`, `Breadcrumb`,
   `configure_scope`, `with_scope`, `add_breadcrumb`, and `ScopeFutureExt::bind_scope`
   (`ScopeBound`) for isolating async tasks across polls without requiring a specific async
-  runtime.
+  runtime. A scope keeps the newest 50 breadcrumbs, as many as Cronitor stores.
 - Default `contexts.os`, `contexts.device`, and `contexts.runtime` on every captured event
   (overridable by scope contexts of the same name).
 - Global panic capture, installed by default by `Client::new` (and `Client::from_env` /

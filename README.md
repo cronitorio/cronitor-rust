@@ -260,7 +260,7 @@ with_scope(
 );
 ```
 
-Every event includes default `contexts.os`, `contexts.device`, and `contexts.runtime` entries; setting a scope context with the same name overrides the default. Breadcrumbs keep the newest 100 entries in oldest-first order.
+Every event includes default `contexts.os`, `contexts.device`, and `contexts.runtime` entries; setting a scope context with the same name overrides the default. Breadcrumbs keep the newest 50 entries (as many as Cronitor stores) in oldest-first order.
 
 For async tasks, bind a `Scope` to a future with `ScopeFutureExt::bind_scope`. The bound scope is active on the polling thread for each poll, restored afterwards (including on panic), and preserves mutations made by the task across polls:
 
