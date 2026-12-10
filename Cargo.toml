@@ -23,6 +23,8 @@ anyhow = ["dep:anyhow"]
 tracing = ["dep:tracing-core", "dep:tracing-subscriber"]
 log = ["log/std"]
 tower = ["dep:http", "dep:tower-layer", "dep:tower-service"]
+# The `axum` feature is optional. axum 0.8.9+ requires Rust 1.80, so enabling `axum`
+# raises the effective compiler floor above the crate MSRV of 1.75 (see README).
 axum = ["tower", "dep:axum"]
 actix = ["dep:actix-web"]
 

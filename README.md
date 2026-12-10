@@ -410,6 +410,57 @@ impl Hooks for App {
 
 Loco logs unhandled controller errors with `tracing::error!(error.msg = %err, error.details = ?err, "controller_error")`. When a `tracing` event has no `error` error-field but carries a string `error.msg` field, `cronitor::tracing` automatically converts it into an exception with `type` = the event message (`"controller_error"`), `value` = `error.msg`, `module` = event target, and `error.details` in `extra`, so distinct controller errors group separately instead of collapsing into one `"controller_error"` message. As with `tower`/`axum`, tasks spawned with `tokio::spawn` inside a controller have no bound scope (calling `configure_scope` there mutates the process-wide scope); wrap spawned futures with `tokio::spawn(fut.bind_scope(Scope::current()))`.
 
+##### Laravel (`laravel-rust`)
+
+Laravel Rust (`laravel/rust`, framework crate `laravel-rust`) builds on `axum` and `tracing`, so enable `axum` and `tracing`:
+
+```toml
+[dependencies]
+cronitor-sdk = { version = "3.1", features = ["axum", "tracing"] }
+```
+
+Use Laravel's error reporter (`errors.report_all`) rather than the `tracing` layer. Laravel logs each server failure at the `error` level on target `laravel::errors` with the message, `type`, `location` and `causes` as plain fields and no `error` field, so a `tracing` layer only produces a message event. The reporter receives the `laravel::Error` itself, with its cause chain:
+
+```rust
+// src/app.rs
+use cronitor::Client;
+use laravel::http::layer;
+use laravel::prelude::*;
+
+pub fn configure() -> laravel::foundation::ApplicationBuilder {
+    let client = Client::from_env();
+
+    let web_layer = layer(cronitor::tower::CronitorLayer::new(client.clone()));
+    let api_layer = web_layer.clone();
+    let reporter = client.clone();
+    Application::configure()
+        // In the `web` and `api` groups (after routing), so the matched route is known.
+        .with_middleware(move |middleware, _| {
+            middleware.web(move |group| {
+                group.append(web_layer);
+            });
+            middleware.api(move |group| {
+                group.append(api_layer);
+            });
+        })
+        .with_errors(move |errors, _| {
+            errors.report_all(move |error| {
+                if let Some(root) = error.chain().next() {
+                    reporter.capture_error(root, cronitor::CaptureOptions::new());
+                }
+            });
+        })
+        .with_services(move |app| {
+            app.singleton(move |_| {
+                let client = client.clone();
+                async move { Ok(client) }
+            });
+        })
+}
+```
+
+Laravel catches handler panics itself and turns them into a `laravel::errors::panic::Panic` error that it reports. While it catches them it silences the previously installed panic hooks, so the Cronitor panic hook (on by default) does not see handler panics; the reporter above sends them once, as a handled `Panic` exception. Panics outside request handling still reach the panic hook.
+
 ##### `actix-web`
 
 Enable the `actix` feature (latest `actix-web 4.x` requires Rust 1.89; `4.12.1` builds on Rust 1.75) and register `cronitor::actix::Cronitor` with `App::wrap`:
