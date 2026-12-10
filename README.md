@@ -640,6 +640,8 @@ let client = Client::new(
 
 Requests are retried up to three times with exponential backoff on connection errors and `5xx` responses. Per-monitor overrides for the API key, API version and environment are available through `Monitor::with_api_key`, `Monitor::with_api_version` and `Monitor::with_env`.
 
+The SDK prints no key: `{:?}` of `Config`, `Client` and `Monitor` shows `"[redacted]"`, and errors name the host only. Its HTTP client, `ureq`, logs every request at the `DEBUG` level of the `log` facade, and those lines hold the ping URL with the API key and the ingest key in the `X-Sentry-Auth` header. Keep the `ureq` target above `DEBUG` in your logger, for example `RUST_LOG=debug,ureq=info` with `env_logger`.
+
 ### Errors
 
 All fallible calls return `cronitor::Result<T>` with the `cronitor::Error` enum:
