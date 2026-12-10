@@ -53,6 +53,7 @@ mod ingest;
 mod job;
 mod monitor;
 mod scope;
+mod scrub;
 mod stack;
 mod tls;
 mod util;

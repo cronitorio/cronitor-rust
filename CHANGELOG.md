@@ -71,6 +71,10 @@ old group stops receiving events and can be resolved.
 
 ### Changed
 
+- Credentials in the text of errors, messages, panics and breadcrumb messages are replaced
+  with `[Filtered]` before the event is sent: `Bearer` and `Basic` tokens, URL user info,
+  and `name=value` or `name: value` with the name of a credential. Cronitor removed these
+  on its side already; now they do not leave the machine. E-mail addresses are not masked.
 - A panic inside `Client::job` is captured at level `fatal` (keeping the `"job panicked"`
   value for non-string payloads). It was `error`, the same as a job that returned an
   `Err`. An alert rule on `level: [fatal]` now matches job panics. With the panic hook on

@@ -204,6 +204,8 @@ What a stack frame has depends on the build profile:
 
 For file names and line numbers in a release build, set `debug = "line-tables-only"` (or `debug = true`) in your release profile. The same error is in a different group for each of these builds, because the frames differ.
 
+Before an event leaves the machine, three shapes of credentials in the text of errors, messages, panics and breadcrumb messages are replaced with `[Filtered]`: the token after `Bearer` or `Basic`, the user and password of a URL (`postgres://app:hunter2@db`), and the value of `name=value` or `name: value` when the name is that of a credential (`token`, `password`, `api_key`, `secret`, `authorization`, `otp`, `pin`, `ssn` and similar). E-mail addresses and other personal data in that text are sent as written. `extra`, tags and the user are sent as you set them.
+
 Queued events are sent by a background thread that does not outlive the process. Call `client.flush(Duration::from_secs(2))` before the process exits, for example at the end of `main` or of a serverless handler. It returns `true` when every event queued since the last `flush` was sent in time and accepted by Cronitor, and `false` when the timeout passed first or an event was lost (rate limited, rejected, not delivered, or dropped because the queue was full).
 
 #### Capturing `anyhow` errors

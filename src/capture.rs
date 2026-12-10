@@ -21,6 +21,7 @@ use serde_json::{json, Map, Value};
 
 use crate::ingest::{format_timestamp, sdk_info, TRIMMED};
 use crate::scope::{Breadcrumb, Scope, User};
+use crate::scrub::scrubbed;
 use crate::stack::{self, Recorded};
 use crate::util::{display_text, in_sdk_formatting, truncate, with_sdk_formatting};
 use crate::{Client, Monitor};
@@ -30,6 +31,9 @@ const SERIES_TAG: &str = "cronitor.series";
 
 const MAX_VALUE_LENGTH: usize = 4000;
 pub(crate) const MAX_MESSAGE_LENGTH: usize = 4000;
+/// How much of a text is scrubbed for credentials: more than any field of
+/// an event keeps after it is cut.
+pub(crate) const SCRUB_LIMIT: usize = 16 * MAX_MESSAGE_LENGTH;
 const MAX_TAGS: usize = 50;
 const MAX_TAG_KEY_LENGTH: usize = 64;
 const MAX_TAG_VALUE_LENGTH: usize = 400;
@@ -766,7 +770,7 @@ impl Client {
         let (event_id, mut event) = self.base_event(options, Level::Info, bound, true);
         event.insert(
             "message".into(),
-            json!({"formatted": truncate(message, MAX_MESSAGE_LENGTH)}),
+            json!({"formatted": scrubbed(message, SCRUB_LIMIT, MAX_MESSAGE_LENGTH)}),
         );
         self.submit(event_id, event, None)
     }
@@ -1014,7 +1018,10 @@ fn guarded(capture: impl FnOnce() -> Option<String>) -> Option<String> {
 fn exception_value(name: &str, module: Option<&str>, value: &str, mechanism: Mechanism) -> Value {
     let mut out = Map::new();
     out.insert("type".into(), json!(truncate(name, MAX_TYPE_LENGTH)));
-    out.insert("value".into(), json!(truncate(value, MAX_VALUE_LENGTH)));
+    out.insert(
+        "value".into(),
+        json!(scrubbed(value, SCRUB_LIMIT, MAX_VALUE_LENGTH)),
+    );
     if let Some(module) = module {
         out.insert("module".into(), json!(truncate(module, MAX_FIELD_LENGTH)));
     }
