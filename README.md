@@ -25,10 +25,10 @@ or add it to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-monitorio = "1"
+monitorio = "3"
 ```
 
-Import it as `use monitorio::...`. (`monitorio` 1.0 is the direct successor to the `cronitor-sdk` 3.x crate.)
+Import it as `use monitorio::...`. (`monitorio` 3.2 is the direct successor to the `cronitor-sdk` 3.2 crate.)
 
 The crate requires Rust 1.75 or later. That is tested with the dependency versions in this repository's `Cargo.lock`. Cargo 1.75 does not look at the compiler version when it picks dependency versions, so a new project on an old compiler can get dependencies that need a newer one (on 1.75, `icu_collections` 2.x fails to build: it needs the 2024 edition). If a dependency fails for that reason, pin it to the version in this repository's `Cargo.lock` with `cargo update -p <crate> --precise <version>`.
 
@@ -232,7 +232,7 @@ Enable the optional `anyhow` feature to capture `anyhow::Error` values directly 
 
 ```toml
 [dependencies]
-monitorio = { version = "1", features = ["anyhow"] }
+monitorio = { version = "3.2", features = ["anyhow"] }
 ```
 
 ```rust
@@ -352,7 +352,7 @@ Enable the `tracing` feature to attach `monitorio::tracing::layer(client)` to a 
 
 ```toml
 [dependencies]
-monitorio = { version = "1", features = ["tracing"] }
+monitorio = { version = "3.2", features = ["tracing"] }
 ```
 
 ```rust
@@ -385,7 +385,7 @@ Enable the `log` feature to wrap any `log::Log` implementation (such as `env_log
 
 ```toml
 [dependencies]
-monitorio = { version = "1", features = ["log"] }
+monitorio = { version = "3.2", features = ["log"] }
 ```
 
 ```rust
@@ -407,7 +407,7 @@ Enable `tower` for any `http::Request<B>` Tower service, or `axum` (which implie
 
 ```toml
 [dependencies]
-monitorio = { version = "1", features = ["axum"] }
+monitorio = { version = "3.2", features = ["axum"] }
 # for `CatchPanicLayer` in the example below
 tower-http = { version = "0.6", features = ["catch-panic"] }
 ```
@@ -437,7 +437,7 @@ Loco builds on `axum` and `tracing`, so enable `axum` and `tracing` together:
 
 ```toml
 [dependencies]
-monitorio = { version = "1", features = ["axum", "tracing"] }
+monitorio = { version = "3.2", features = ["axum", "tracing"] }
 ```
 
 For loco-rs 0.16 to 1.4. The example uses `tracing-subscriber` with its `env-filter` and `fmt` features.
@@ -506,7 +506,7 @@ Laravel Rust (`laravel/rust`, framework crate `laravel-rust`) builds on `axum` a
 
 ```toml
 [dependencies]
-monitorio = { version = "1", features = ["axum", "tracing"] }
+monitorio = { version = "3.2", features = ["axum", "tracing"] }
 ```
 
 Use Laravel's error reporter (`errors.report_all`) rather than the `tracing` layer. Laravel logs each server failure at the `error` level on target `laravel::errors` with the message, `type`, `location` and `causes` as plain fields and no `error` field, so a `tracing` layer only produces a message event. The reporter receives the `laravel::Error` itself, with its cause chain:
@@ -557,7 +557,7 @@ Enable the `actix` feature (latest `actix-web 4.x` requires Rust 1.89; `4.12.1` 
 
 ```toml
 [dependencies]
-monitorio = { version = "1", features = ["actix"] }
+monitorio = { version = "3.2", features = ["actix"] }
 ```
 
 ```rust

@@ -5,10 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.0.0] - 2026-12-12
+## [3.2.0] - 2026-12-12
 
-Initial release of the `monitorio` crate, the official Rust SDK for Monitor.io and the
-direct successor to `cronitor-sdk` 3.2.0.
+Initial release of the `monitorio` crate (matching `cronitor-sdk` 3.2.0), the official
+Rust SDK for Monitor.io.
+
+### Added
+
+- `MONITORIO_*` environment variables (`MONITORIO_API_KEY`, `MONITORIO_API_VERSION`,
+  `MONITORIO_ENVIRONMENT`, `MONITORIO_TIMEOUT`, `MONITORIO_CONFIG`, `MONITORIO_INGEST_KEY`,
+  `MONITORIO_INGEST_URL`, `MONITORIO_INGEST_TIMEOUT`, `MONITORIO_RELEASE`), each falling
+  back to the corresponding `CRONITOR_*` environment variable when unset or empty.
+- An ingest key alone sends job pings: `Monitor::ping` and `Client::job` use the ingest key
+  (`Config::with_ingest_key`, `MONITORIO_INGEST_KEY` / `CRONITOR_INGEST_KEY`) when no API key is set. With an API key,
+  pings are sent with it as before, and `Monitor::with_api_key` still wins. Syncing monitors
+  and every call to the REST API still need an API key.
+- Pings and error events go to the next of Monitor.io's hosts when one does not answer (a DNS,
+  connection or TLS failure, or a timeout): `ingest.monitor.io`, `cronitor.link`, then
+  `monitor.io`; for EU accounts `eu.ingest.monitor.io`, then `eu.cronitor.link`. A host that
+  answered after an earlier one did not is tried first for the next 5 minutes. Any other
+  ingest URL, such as a proxy, is the only host that is tried.
 
 ### Changed
 
@@ -17,30 +33,6 @@ direct successor to `cronitor-sdk` 3.2.0.
   `monitorio-rust`.
 - `DEFAULT_CONFIG_PATH` is now `./monitorio.yaml`, with automatic fallback to `./cronitor.yaml`
   when no config path is explicitly configured and `./monitorio.yaml` does not exist.
-
-### Added
-
-- `MONITORIO_*` environment variables (`MONITORIO_API_KEY`, `MONITORIO_API_VERSION`,
-  `MONITORIO_ENVIRONMENT`, `MONITORIO_TIMEOUT`, `MONITORIO_CONFIG`, `MONITORIO_INGEST_KEY`,
-  `MONITORIO_INGEST_URL`, `MONITORIO_INGEST_TIMEOUT`, `MONITORIO_RELEASE`), each falling
-  back to the corresponding `CRONITOR_*` environment variable when unset or empty.
-
-## [3.2.0] - 2026-12-12
-
-### Added
-
-- An ingest key alone sends job pings: `Monitor::ping` and `Client::job` use the ingest key
-  (`Config::with_ingest_key`, `CRONITOR_INGEST_KEY`) when no API key is set. With an API key,
-  pings are sent with it as before, and `Monitor::with_api_key` still wins. Syncing monitors
-  and every call to the REST API still need an API key.
-- Pings and error events go to the next of Cronitor's hosts when one does not answer (a DNS,
-  connection or TLS failure, or a timeout): `ingest.monitor.io`, `cronitor.link`, then
-  `monitor.io`; for EU accounts `eu.ingest.monitor.io`, then `eu.cronitor.link`. A host that
-  answered after an earlier one did not is tried first for the next 5 minutes. Any other
-  ingest URL, such as a proxy, is the only host that is tried.
-
-### Changed
-
 - The default ingest URL (`DEFAULT_INGEST_URL`) is `https://ingest.monitor.io`, and
   `DEFAULT_PING_BASE_URL` is `https://ingest.monitor.io/p`. EU accounts set the ingest URL to
   `https://eu.ingest.monitor.io`; `https://eu.cronitor.link` still works and is treated the
