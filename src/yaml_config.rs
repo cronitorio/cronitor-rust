@@ -1,4 +1,4 @@
-//! `cronitor.yaml` helpers: read, validate, apply and generate.
+//! `monitorio.yaml` / `cronitor.yaml` helpers: read, validate, apply and generate.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use crate::{Client, Error, PutOptions, Result};
 
 /// Default config path used by [`Client::generate_config`] when none is set.
-pub const DEFAULT_CONFIG_PATH: &str = "./cronitor.yaml";
+pub const DEFAULT_CONFIG_PATH: &str = "./monitorio.yaml";
 
 /// Counts of monitors returned by [`Client::validate_config`] and
 /// [`Client::apply_config`].
@@ -54,8 +54,8 @@ impl fmt::Display for ConfigSummary {
 }
 
 impl Client {
-    /// The path to `cronitor.yaml`, from [`crate::Config`], [`Client::read_config`]
-    /// or [`Client::set_config_path`].
+    /// The path to `monitorio.yaml` (or `cronitor.yaml`), from [`crate::Config`],
+    /// [`Client::read_config`] or [`Client::set_config_path`].
     pub fn config_path(&self) -> Option<PathBuf> {
         self.config_path
             .lock()
@@ -63,7 +63,7 @@ impl Client {
             .clone()
     }
 
-    /// Set the path to `cronitor.yaml` used by the config helpers.
+    /// Set the path to `monitorio.yaml` (or `cronitor.yaml`) used by the config helpers.
     pub fn set_config_path(&self, path: impl Into<PathBuf>) {
         *self.config_path.lock().unwrap_or_else(|e| e.into_inner()) = Some(path.into());
     }
@@ -88,10 +88,12 @@ impl Client {
     }
 
     /// Write the account's monitors (see [`Client::as_yaml`]) to the config
-    /// path, defaulting to `./cronitor.yaml`. Returns the path written.
+    /// path, defaulting to `./monitorio.yaml` (or `./cronitor.yaml` when it
+    /// already exists and `./monitorio.yaml` does not). Returns the path written.
     pub fn generate_config(&self) -> Result<PathBuf> {
         let path = self
             .config_path()
+            .or_else(|| existing_default_config_in(Path::new(".")))
             .unwrap_or_else(|| PathBuf::from(DEFAULT_CONFIG_PATH));
         let yaml = self.as_yaml()?;
         std::fs::write(&path, yaml)?;
@@ -100,12 +102,15 @@ impl Client {
     }
 
     fn sync_config(&self, rollback: bool) -> Result<ConfigSummary> {
-        let path = self.config_path().ok_or_else(|| {
-            Error::ConfigValidation(
-                "Must set a path to config file e.g. Config::with_config_path(\"./cronitor.yaml\") or Client::read_config"
-                    .to_string(),
-            )
-        })?;
+        let path = self
+            .config_path()
+            .or_else(|| existing_default_config_in(Path::new(".")))
+            .ok_or_else(|| {
+                Error::ConfigValidation(
+                    "Must set a path to config file e.g. Config::with_config_path(\"./monitorio.yaml\") or Client::read_config"
+                        .to_string(),
+                )
+            })?;
         let doc = read_yaml(&path)?;
         let result = self.put_yaml(&doc, PutOptions::new().rollback(rollback))?;
         let summary = ConfigSummary::from_yaml(&result);
@@ -139,4 +144,41 @@ fn read_yaml(path: &Path) -> Result<serde_yaml::Value> {
         )));
     }
     Ok(doc)
+}
+
+fn existing_default_config_in(dir: &Path) -> Option<PathBuf> {
+    for name in ["monitorio.yaml", "cronitor.yaml"] {
+        let candidate = dir.join(name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_config_prefers_monitorio_yaml_and_falls_back_to_cronitor_yaml() {
+        let dir = std::env::temp_dir().join(format!(
+            "monitorio-default-config-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        assert_eq!(existing_default_config_in(&dir), None);
+
+        let cronitor_yaml = dir.join("cronitor.yaml");
+        std::fs::write(&cronitor_yaml, "jobs: {}\n").unwrap();
+        assert_eq!(existing_default_config_in(&dir), Some(cronitor_yaml));
+
+        let monitorio_yaml = dir.join("monitorio.yaml");
+        std::fs::write(&monitorio_yaml, "jobs: {}\n").unwrap();
+        assert_eq!(existing_default_config_in(&dir), Some(monitorio_yaml));
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

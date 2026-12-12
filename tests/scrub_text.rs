@@ -6,8 +6,8 @@ use std::panic::{self, AssertUnwindSafe};
 use std::thread;
 use std::time::Duration;
 
-use cronitor::{add_breadcrumb, Breadcrumb, CaptureOptions, Client, Config};
 use httpmock::prelude::*;
+use monitorio::{add_breadcrumb, Breadcrumb, CaptureOptions, Client, Config};
 
 #[derive(Debug)]
 struct Cause;

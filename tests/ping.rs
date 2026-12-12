@@ -1,5 +1,5 @@
-use cronitor::{Client, Config, PingOptions, State};
 use httpmock::prelude::*;
+use monitorio::{Client, Config, PingOptions, State};
 
 const FAKE_KEY: &str = "d3x0c1";
 const FAKE_API_KEY: &str = "ping-api-key";
@@ -15,7 +15,7 @@ fn ping_with_all_params_hits_exact_url_and_query() {
     let mock = server.mock(|when, then| {
         when.method(GET)
             .path(format!("/p/{FAKE_API_KEY}/{FAKE_KEY}"))
-            .header("User-Agent", cronitor::USER_AGENT)
+            .header("User-Agent", monitorio::USER_AGENT)
             .query_param("state", "run")
             .query_param("host", "foo")
             .query_param("message", "test message")
@@ -206,7 +206,7 @@ fn ping_reports_http_failures_as_api_errors() {
         .monitor(FAKE_KEY)
         .ping(PingOptions::new())
         .unwrap_err();
-    assert!(matches!(err, cronitor::Error::Api(_)), "{err:?}");
+    assert!(matches!(err, monitorio::Error::Api(_)), "{err:?}");
 }
 
 #[test]
@@ -224,7 +224,7 @@ fn ping_retries_5xx_responses_three_times_with_backoff() {
         .monitor(FAKE_KEY)
         .ping(PingOptions::new())
         .unwrap_err();
-    assert!(matches!(err, cronitor::Error::Api(_)), "{err:?}");
+    assert!(matches!(err, monitorio::Error::Api(_)), "{err:?}");
     // 1 initial attempt + 3 retries
     assert_eq!(mock.hits(), 4);
     // backoff 5ms + 10ms + 20ms
@@ -244,7 +244,7 @@ fn ping_retries_connection_errors_then_returns_http_error() {
         .monitor(FAKE_KEY)
         .ping(PingOptions::new())
         .unwrap_err();
-    assert!(matches!(err, cronitor::Error::Http(_)), "{err:?}");
+    assert!(matches!(err, monitorio::Error::Http(_)), "{err:?}");
 }
 
 #[test]
@@ -335,7 +335,7 @@ fn pings_time_out_after_the_ingest_timeout() {
         .monitor(FAKE_KEY)
         .ping(PingOptions::new())
         .unwrap_err();
-    assert!(matches!(err, cronitor::Error::Http(_)), "{err:?}");
+    assert!(matches!(err, monitorio::Error::Http(_)), "{err:?}");
     assert!(started.elapsed() < std::time::Duration::from_secs(2));
 }
 

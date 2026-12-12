@@ -8,10 +8,10 @@
 //! cargo test --test integration -- --ignored --nocapture
 //! ```
 
-use cronitor::{Client, Config, ListOptions, PingOptions, State};
+use monitorio::{Client, Config, ListOptions, PingOptions, State};
 
 const NO_KEY: &str =
-    "Set the CRONITOR_TEST_API_KEY environment variable to run the integration tests";
+    "Set the MONITORIO_TEST_API_KEY (or CRONITOR_TEST_API_KEY) environment variable to run the integration tests";
 
 /// A reserved monitor key for running ping tests against the default ingest host.
 const PING_TEST_KEY: &str = "d3x0c1";
@@ -19,9 +19,17 @@ const PING_TEST_KEY: &str = "d3x0c1";
 /// A client for the real API. Without a key the test fails: it was asked
 /// for with `--ignored` and cannot run.
 fn client() -> Client {
-    match std::env::var("CRONITOR_TEST_API_KEY") {
-        Ok(key) if !key.trim().is_empty() => Client::new(Config::new().with_api_key(key)),
-        _ => panic!("{NO_KEY}"),
+    let key = std::env::var("MONITORIO_TEST_API_KEY")
+        .ok()
+        .filter(|k| !k.trim().is_empty())
+        .or_else(|| {
+            std::env::var("CRONITOR_TEST_API_KEY")
+                .ok()
+                .filter(|k| !k.trim().is_empty())
+        });
+    match key {
+        Some(key) => Client::new(Config::new().with_api_key(key)),
+        None => panic!("{NO_KEY}"),
     }
 }
 

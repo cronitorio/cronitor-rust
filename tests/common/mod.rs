@@ -15,7 +15,7 @@ impl log::Log for Recorder {
 
     fn log(&self, record: &log::Record<'_>) {
         // httpmock logs the requests it receives, credentials included
-        if !record.target().starts_with("cronitor") {
+        if !record.target().starts_with("monitorio") && !record.target().starts_with("cronitor") {
             return;
         }
         let line = format!("{} {}", record.level(), record.args());

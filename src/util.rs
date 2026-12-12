@@ -67,12 +67,13 @@ pub(crate) fn with_in_sdk<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
-/// True when `target` belongs to this crate (`cronitor` or `cronitor::*`)
-/// or to its HTTP client (`ureq`, `ureq::*`), whose debug lines hold the
-/// request URL, and a ping URL holds the API key or the ingest key.
+/// True when `target` belongs to this crate (`monitorio` or `monitorio::*`,
+/// plus legacy `cronitor` / `cronitor::*`) or to its HTTP client (`ureq`,
+/// `ureq::*`), whose debug lines hold the request URL, and a ping URL holds
+/// the API key or the ingest key.
 #[cfg(any(feature = "tracing", feature = "log"))]
 pub(crate) fn is_sdk_target(target: &str) -> bool {
-    ["cronitor", "ureq"].iter().any(|name| {
+    ["monitorio", "cronitor", "ureq"].iter().any(|name| {
         target
             .strip_prefix(name)
             .is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))
@@ -295,6 +296,11 @@ mod tests {
     #[cfg(any(feature = "tracing", feature = "log"))]
     #[test]
     fn sdk_target_matches_crate_only() {
+        assert!(is_sdk_target("monitorio"));
+        assert!(is_sdk_target("monitorio::ingest"));
+        assert!(!is_sdk_target("monitorio_worker"));
+        assert!(!is_sdk_target("monitorio_worker::jobs"));
+        assert!(!is_sdk_target("monitorioapp"));
         assert!(is_sdk_target("cronitor"));
         assert!(is_sdk_target("cronitor::ingest"));
         assert!(!is_sdk_target("cronitor_worker"));

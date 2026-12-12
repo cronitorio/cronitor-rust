@@ -1,15 +1,15 @@
 [package]
-name = "cronitor-sdk"
-version = "3.2.0"
+name = "monitorio"
+version = "1.0.0"
 edition = "2021"
 rust-version = "1.75"
-description = "Official Rust SDK for Cronitor: job monitoring, error tracking, telemetry pings and monitor configuration"
+description = "Official Rust SDK for Monitor.io: job monitoring, error tracking, telemetry pings and monitor configuration"
 license = "MIT"
 repository = "https://github.com/cronitorio/cronitor-rust"
-homepage = "https://cronitor.io"
-documentation = "https://docs.rs/cronitor-sdk"
+homepage = "https://monitor.io"
+documentation = "https://docs.rs/monitorio"
 readme = "README.md"
-keywords = ["cronitor", "monitoring", "cron", "heartbeat", "error-tracking"]
+keywords = ["monitorio", "cronitor", "monitoring", "cron", "error-tracking"]
 categories = ["development-tools", "web-programming::http-client"]
 # What is published. The tests are in it because the unit tests read
 # tests/fixtures. CI and cargo configuration are not.
@@ -28,7 +28,7 @@ include = [
 all-features = true
 
 [lib]
-name = "cronitor"
+name = "monitorio"
 
 [features]
 default = ["aws-lc-rs"]

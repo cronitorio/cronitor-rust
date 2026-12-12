@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0] - 2026-12-12
+
+Initial release of the `monitorio` crate, the official Rust SDK for Monitor.io and the
+direct successor to `cronitor-sdk` 3.2.0.
+
+### Changed
+
+- Published as crate `monitorio` (library name `monitorio`, imported as `use monitorio::...`).
+- `USER_AGENT` and the error-tracking SDK name are now `monitorio-rust/<version>` and
+  `monitorio-rust`.
+- `DEFAULT_CONFIG_PATH` is now `./monitorio.yaml`, with automatic fallback to `./cronitor.yaml`
+  when no config path is explicitly configured and `./monitorio.yaml` does not exist.
+
+### Added
+
+- `MONITORIO_*` environment variables (`MONITORIO_API_KEY`, `MONITORIO_API_VERSION`,
+  `MONITORIO_ENVIRONMENT`, `MONITORIO_TIMEOUT`, `MONITORIO_CONFIG`, `MONITORIO_INGEST_KEY`,
+  `MONITORIO_INGEST_URL`, `MONITORIO_INGEST_TIMEOUT`, `MONITORIO_RELEASE`), each falling
+  back to the corresponding `CRONITOR_*` environment variable when unset or empty.
+
 ## [3.2.0] - 2026-12-12
 
 ### Added

@@ -2,7 +2,7 @@ mod common;
 
 use std::fmt;
 
-use cronitor::{Client, Config};
+use monitorio::{Client, Config};
 
 const API_KEY: &str = "secret-api-key-4f1d";
 
@@ -47,8 +47,8 @@ fn an_error_that_panics_when_printed_is_returned_unchanged() {
 mod transport {
     use std::time::Duration;
 
-    use cronitor::{CaptureOptions, Client, Config};
     use httpmock::prelude::*;
+    use monitorio::{CaptureOptions, Client, Config};
 
     use super::common;
 
@@ -136,6 +136,7 @@ mod transport {
             "{:?}",
             common::logged()
         );
+        assert_eq!(lines_with("MONITORIO_INGEST_KEY"), 1);
         assert_eq!(lines_with("CRONITOR_INGEST_KEY"), 1);
         assert_no_ingest_key_logged();
     }

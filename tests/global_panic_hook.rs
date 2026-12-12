@@ -9,10 +9,10 @@ use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
-use cronitor::{
+use httpmock::prelude::*;
+use monitorio::{
     configure_scope, with_scope, CaptureOptions, Client, Config, Level, Scope, ScopeFutureExt, User,
 };
-use httpmock::prelude::*;
 use serde_json::json;
 
 #[derive(Debug)]
@@ -181,7 +181,7 @@ fn default_install_precedence_opt_out_and_dedupe() {
         "expected panic site on top, got {functions:?}"
     );
     for forbidden in [
-        "cronitor::",
+        "monitorio::",
         "core::panicking::",
         "rust_begin_unwind",
         "panic_with_hook",

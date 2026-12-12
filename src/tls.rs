@@ -87,7 +87,7 @@ fn provider() -> rustls::crypto::CryptoProvider {
 
 #[cfg(not(any(feature = "aws-lc-rs", feature = "ring")))]
 fn provider() -> rustls::crypto::CryptoProvider {
-    compile_error!("cronitor-sdk needs the `aws-lc-rs` (default) or `ring` feature");
+    compile_error!("monitorio needs the `aws-lc-rs` (default) or `ring` feature");
     unreachable!()
 }
 

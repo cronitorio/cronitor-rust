@@ -228,7 +228,7 @@ impl Monitor {
     pub fn ping(&self, options: PingOptions) -> Result<()> {
         let Some(key) = self.ping_key() else {
             log_missing_key(
-                "No API key or ingest key detected. Set CRONITOR_API_KEY or CRONITOR_INGEST_KEY (Config::with_api_key, Config::with_ingest_key or Monitor::with_api_key) to send pings.",
+                "No API key or ingest key detected. Set MONITORIO_API_KEY or MONITORIO_INGEST_KEY (or CRONITOR_API_KEY / CRONITOR_INGEST_KEY, Config::with_api_key, Config::with_ingest_key or Monitor::with_api_key) to send pings.",
             );
             return Ok(());
         };
@@ -267,7 +267,7 @@ impl Monitor {
     pub fn pause(&self, hours: u32) -> Result<()> {
         let Some(api_key) = self.api_key() else {
             log_missing_key(
-                "No API key detected. Set CRONITOR_API_KEY, Config::with_api_key or Monitor::with_api_key.",
+                "No API key detected. Set MONITORIO_API_KEY (or CRONITOR_API_KEY), Config::with_api_key or Monitor::with_api_key.",
             );
             return Ok(());
         };
@@ -348,7 +348,7 @@ impl Monitor {
     fn require_api_key(&self) -> Result<&str> {
         self.api_key().ok_or_else(|| {
             Error::Authentication(
-                "No api_key detected. Set CRONITOR_API_KEY, Config::with_api_key or Monitor::with_api_key."
+                "No api_key detected. Set MONITORIO_API_KEY (or CRONITOR_API_KEY), Config::with_api_key or Monitor::with_api_key."
                     .to_string(),
             )
         })

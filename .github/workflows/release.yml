@@ -3,11 +3,12 @@ name: Release
 on:
   push:
     tags:
+      - "monitorio-v*"
       - "v*"
   workflow_dispatch:
     inputs:
       version:
-        description: "Version to release, without the v prefix (e.g. 1.0.0)"
+        description: "Version to release, without the monitorio-v prefix (e.g. 1.0.0)"
         required: true
         type: string
 
@@ -41,7 +42,8 @@ jobs:
           if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
             version="${INPUT_VERSION}"
           else
-            version="${GITHUB_REF_NAME#v}"
+            version="${GITHUB_REF_NAME#monitorio-v}"
+            version="${version#v}"
           fi
           echo "${version}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' \
             || { echo "Version ${version} is not MAJOR.MINOR.PATCH"; exit 1; }
@@ -67,7 +69,7 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          tag="v${VERSION}"
+          tag="monitorio-v${VERSION}"
           if git ls-remote --exit-code --tags origin "${tag}" >/dev/null; then
             echo "Tag ${tag} already exists"; exit 1
           fi

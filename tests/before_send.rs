@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use cronitor::{CaptureOptions, Client, Config, EventKind};
 use httpmock::prelude::*;
+use monitorio::{CaptureOptions, Client, Config, EventKind};
 use serde_json::Value;
 
 const FLUSH: Duration = Duration::from_secs(10);

@@ -6,8 +6,8 @@ mod common;
 
 use std::time::Duration;
 
-use cronitor::{Client, Config, Scope};
 use httpmock::prelude::*;
+use monitorio::{Client, Config, Scope};
 
 struct Silent;
 
@@ -30,11 +30,11 @@ fn addresses_in_log_records_are_masked_without_pii() {
             .with_ingest_url(server.base_url())
             .with_panic_hook(false),
     );
-    cronitor::log::Logger::new(client.clone(), Silent)
+    monitorio::log::Logger::new(client.clone(), Silent)
         .install()
         .unwrap();
 
-    cronitor::with_scope(Scope::clear, || {
+    monitorio::with_scope(Scope::clear, || {
         log::info!(target: "app", "user jane@mail.example from 10.0.0.7 (v1.2.3)");
         log::error!(target: "app", "cannot mail jane@mail.example at 12:34:56");
     });

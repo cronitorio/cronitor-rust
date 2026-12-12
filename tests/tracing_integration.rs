@@ -6,8 +6,8 @@ use std::error::Error as StdError;
 use std::fmt;
 use std::time::Duration;
 
-use cronitor::{configure_scope, Client, Config, Scope};
 use httpmock::prelude::*;
+use monitorio::{configure_scope, Client, Config, Scope};
 use serde_json::json;
 use tracing_subscriber::layer::SubscriberExt;
 
@@ -70,8 +70,8 @@ fn error_field_captures_chain_with_caller_on_top_and_info_breadcrumb() {
     common::collect_envelopes(&server, "/e", 200);
     let client = client_for(&server, key);
 
-    let subscriber = tracing_subscriber::registry().with(cronitor::tracing::layer(client.clone()));
-    cronitor::with_scope(Scope::clear, || {
+    let subscriber = tracing_subscriber::registry().with(monitorio::tracing::layer(client.clone()));
+    monitorio::with_scope(Scope::clear, || {
         tracing::subscriber::with_default(subscriber, || {
             tracing::info!(target: "shop::checkout", step = 1i64, "starting checkout");
             let err = OuterCheckoutError {
@@ -130,7 +130,7 @@ fn error_field_captures_chain_with_caller_on_top_and_info_breadcrumb() {
         !top_frame_fn.contains("tracing::")
             && !top_frame_fn.contains("tracing_core::")
             && !top_frame_fn.contains("tracing_subscriber::")
-            && !top_frame_fn.contains("cronitor::"),
+            && !top_frame_fn.contains("monitorio::"),
         "unexpected tracing/sdk frame on top: {top_frame_fn}"
     );
 
@@ -149,10 +149,11 @@ fn loco_error_msg_mapping_and_filtered_targets() {
     common::collect_envelopes(&server, "/e", 200);
     let client = client_for(&server, key);
 
-    let subscriber = tracing_subscriber::registry().with(cronitor::tracing::layer(client.clone()));
-    cronitor::with_scope(Scope::clear, || {
+    let subscriber = tracing_subscriber::registry().with(monitorio::tracing::layer(client.clone()));
+    monitorio::with_scope(Scope::clear, || {
         tracing::subscriber::with_default(subscriber, || {
-            tracing::error!(target: "cronitor::ingest", "sdk internal failure");
+            tracing::error!(target: "monitorio::ingest", "sdk internal failure");
+            tracing::error!(target: "cronitor::ingest", "legacy sdk internal failure");
             tracing::error!(target: "tower_http::catch_panic", "caught panic");
             tracing::error!(target: "tower_http::trace::on_failure", "response failed");
             tracing::error!(
@@ -213,12 +214,12 @@ fn custom_event_and_breadcrumb_levels() {
     common::collect_envelopes(&server, "/e", 200);
     let client = client_for(&server, key);
 
-    let layer = cronitor::tracing::layer(client.clone())
+    let layer = monitorio::tracing::layer(client.clone())
         .event_level(tracing_core::Level::WARN)
         .breadcrumb_level(tracing_core::Level::DEBUG);
     let subscriber = tracing_subscriber::registry().with(layer);
 
-    cronitor::with_scope(Scope::clear, || {
+    monitorio::with_scope(Scope::clear, || {
         tracing::subscriber::with_default(subscriber, || {
             tracing::trace!(target: "app::worker", "ignored trace");
             tracing::debug!(target: "app::worker", "debug crumb");
@@ -247,11 +248,12 @@ fn cronitor_prefixed_user_targets_and_field_caps_are_enforced() {
     common::collect_envelopes(&server, "/e", 200);
     let client = client_for(&server, key);
 
-    let subscriber = tracing_subscriber::registry().with(cronitor::tracing::layer(client.clone()));
+    let subscriber = tracing_subscriber::registry().with(monitorio::tracing::layer(client.clone()));
     let big = "\u{e9}".repeat(600_000);
-    cronitor::with_scope(Scope::clear, || {
+    monitorio::with_scope(Scope::clear, || {
         tracing::subscriber::with_default(subscriber, || {
-            tracing::error!(target: "cronitor", "sdk root ignored");
+            tracing::error!(target: "monitorio", "sdk root ignored");
+            tracing::error!(target: "cronitor", "legacy sdk root ignored");
             tracing::info!(target: "cronitor_worker::jobs", body = ?big, "big crumb");
             tracing::error!(
                 target: "cronitor_worker::jobs",
@@ -296,8 +298,8 @@ fn loco_controller_error_after_a_caught_panic_is_only_a_breadcrumb() {
     common::collect_envelopes(&server, "/e", 200);
     let client = client_for(&server, key);
 
-    let subscriber = tracing_subscriber::registry().with(cronitor::tracing::layer(client.clone()));
-    cronitor::with_scope(Scope::clear, || {
+    let subscriber = tracing_subscriber::registry().with(monitorio::tracing::layer(client.clone()));
+    monitorio::with_scope(Scope::clear, || {
         tracing::subscriber::with_default(subscriber, || {
             // Loco's catch_panic logs the panic, then turns it into
             // `Error::InternalServerError`, whose response logs this line.
@@ -351,8 +353,8 @@ fn addresses_and_secrets_in_log_text_are_filtered_without_pii() {
 
     for client in [&client, &pii_client] {
         let subscriber =
-            tracing_subscriber::registry().with(cronitor::tracing::layer(client.clone()));
-        cronitor::with_scope(Scope::clear, || {
+            tracing_subscriber::registry().with(monitorio::tracing::layer(client.clone()));
+        monitorio::with_scope(Scope::clear, || {
             tracing::subscriber::with_default(subscriber, || {
                 tracing::info!(
                     peer = "10.1.2.3",

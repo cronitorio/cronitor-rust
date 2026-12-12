@@ -25,7 +25,7 @@ use crate::stack::Recorded;
 use crate::util::{with_in_sdk, Secret};
 use crate::Config;
 
-pub(crate) const SDK_NAME: &str = "cronitor-rust";
+pub(crate) const SDK_NAME: &str = "monitorio-rust";
 pub(crate) const SDK_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Larger events are trimmed to this: 200 KB of event JSON, as in every
@@ -565,12 +565,12 @@ impl Transport {
         if !self.configured {
             if !self.reported_missing_key.swap(true, Ordering::Relaxed) {
                 log::error!(
-                    "No ingest key detected. Set CRONITOR_INGEST_KEY or Config::with_ingest_key to capture errors and messages."
+                    "No ingest key detected. Set MONITORIO_INGEST_KEY (or CRONITOR_INGEST_KEY) or Config::with_ingest_key to capture errors and messages."
                 );
             }
         } else if !self.reported_invalid_key.swap(true, Ordering::Relaxed) {
             log::error!(
-                "Invalid ingest key or ingest URL. The ingest key (CRONITOR_INGEST_KEY) is the bare key of an Error App, not a URL or a DSN."
+                "Invalid ingest key or ingest URL. The ingest key (MONITORIO_INGEST_KEY / CRONITOR_INGEST_KEY) is the bare key of an Error App, not a URL or a DSN."
             );
         }
         false
@@ -680,7 +680,7 @@ impl Transport {
                     Worker::new(credentials, self.timeout, self.fallback.clone(), counters)
                         .with_before_send(self.before_send.clone());
                 thread::Builder::new()
-                    .name("cronitor-ingest".to_string())
+                    .name("monitorio-ingest".to_string())
                     .spawn(move || worker.run(receiver))
                     .map_err(|err| {
                         if !crate::capture::in_panic_hook() {
@@ -870,7 +870,7 @@ impl Worker {
                 if !self.reported_rejected_key {
                     self.reported_rejected_key = true;
                     log::error!(
-                        "Cronitor rejected the ingest key (HTTP {status}). Check CRONITOR_INGEST_KEY or Config::with_ingest_key."
+                        "Monitor.io rejected the ingest key (HTTP {status}). Check MONITORIO_INGEST_KEY (or CRONITOR_INGEST_KEY) or Config::with_ingest_key."
                     );
                 }
             }
@@ -1004,7 +1004,7 @@ mod tests {
             json!({
                 "event_id": "ab",
                 "sent_at": "1970-01-01T00:00:00.000000Z",
-                "sdk": {"name": "cronitor-rust", "version": SDK_VERSION},
+                "sdk": {"name": "monitorio-rust", "version": SDK_VERSION},
                 "dsn": "https://k@h/1",
             })
         );

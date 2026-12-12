@@ -19,17 +19,17 @@ pub const DEFAULT_INGEST_TIMEOUT: Duration = Duration::from_secs(5);
 ///
 /// Every setting has an environment-variable default read by [`Config::from_env`]:
 ///
-/// | setting       | environment variable   |
-/// |---------------|------------------------|
-/// | `api_key`     | `CRONITOR_API_KEY`     |
-/// | `api_version` | `CRONITOR_API_VERSION` |
-/// | `environment` | `CRONITOR_ENVIRONMENT` |
-/// | `timeout`     | `CRONITOR_TIMEOUT` (seconds, default 10) |
-/// | `config_path` | `CRONITOR_CONFIG`      |
-/// | `ingest_key`  | `CRONITOR_INGEST_KEY`  |
-/// | `ingest_url`  | `CRONITOR_INGEST_URL` (default `https://ingest.monitor.io`) |
-/// | `ingest_timeout` | `CRONITOR_INGEST_TIMEOUT` (seconds, default 5) |
-/// | `release`     | `CRONITOR_RELEASE`     |
+/// | setting          | environment variable (`CRONITOR_*` fallback) |
+/// |------------------|----------------------------------------------|
+/// | `api_key`        | `MONITORIO_API_KEY` / `CRONITOR_API_KEY` |
+/// | `api_version`    | `MONITORIO_API_VERSION` / `CRONITOR_API_VERSION` |
+/// | `environment`    | `MONITORIO_ENVIRONMENT` / `CRONITOR_ENVIRONMENT` |
+/// | `timeout`        | `MONITORIO_TIMEOUT` / `CRONITOR_TIMEOUT` (seconds, default 10) |
+/// | `config_path`    | `MONITORIO_CONFIG` / `CRONITOR_CONFIG` |
+/// | `ingest_key`     | `MONITORIO_INGEST_KEY` / `CRONITOR_INGEST_KEY` |
+/// | `ingest_url`     | `MONITORIO_INGEST_URL` / `CRONITOR_INGEST_URL` (default `https://ingest.monitor.io`) |
+/// | `ingest_timeout` | `MONITORIO_INGEST_TIMEOUT` / `CRONITOR_INGEST_TIMEOUT` (seconds, default 5) |
+/// | `release`        | `MONITORIO_RELEASE` / `CRONITOR_RELEASE` |
 ///
 /// `capture_exceptions` and `panic_hook` (both default `true`), `send_default_pii`
 /// (default `false`), `in_app_include`, `in_app_exclude` and `before_send` have no
@@ -86,30 +86,32 @@ impl Config {
         }
     }
 
-    /// Build a configuration from the `CRONITOR_*` environment variables.
+    /// Build a configuration from the `MONITORIO_*` environment variables,
+    /// falling back to `CRONITOR_*` when a `MONITORIO_*` variable is unset or
+    /// empty.
     ///
     /// Empty variables are treated as unset and an unparsable
-    /// `CRONITOR_TIMEOUT` falls back to the 10 second default. A
-    /// `CRONITOR_INGEST_TIMEOUT` that is not a positive number of seconds
-    /// gives the 5 second default.
+    /// `MONITORIO_TIMEOUT` / `CRONITOR_TIMEOUT` falls back to the 10 second
+    /// default. A `MONITORIO_INGEST_TIMEOUT` / `CRONITOR_INGEST_TIMEOUT` that
+    /// is not a positive number of seconds gives the 5 second default.
     pub fn from_env() -> Self {
-        let timeout = env_var("CRONITOR_TIMEOUT")
+        let timeout = env_var("TIMEOUT")
             .and_then(|s| s.parse::<u64>().ok())
             .map(Duration::from_secs)
             .unwrap_or(DEFAULT_TIMEOUT);
         Self {
-            api_key: env_var("CRONITOR_API_KEY").map(Secret::new),
-            api_version: env_var("CRONITOR_API_VERSION"),
-            environment: env_var("CRONITOR_ENVIRONMENT"),
+            api_key: env_var("API_KEY").map(Secret::new),
+            api_version: env_var("API_VERSION"),
+            environment: env_var("ENVIRONMENT"),
             timeout,
-            config_path: env_var("CRONITOR_CONFIG").map(PathBuf::from),
-            ingest_key: env_var("CRONITOR_INGEST_KEY").map(Secret::new),
-            ingest_url: normalize_ingest_url(&env_var("CRONITOR_INGEST_URL").unwrap_or_default()),
-            ingest_timeout: env_var("CRONITOR_INGEST_TIMEOUT")
+            config_path: env_var("CONFIG").map(PathBuf::from),
+            ingest_key: env_var("INGEST_KEY").map(Secret::new),
+            ingest_url: normalize_ingest_url(&env_var("INGEST_URL").unwrap_or_default()),
+            ingest_timeout: env_var("INGEST_TIMEOUT")
                 .and_then(|s| s.trim().parse::<f64>().ok())
                 .and_then(positive_seconds)
                 .unwrap_or(DEFAULT_INGEST_TIMEOUT),
-            release: env_var("CRONITOR_RELEASE"),
+            release: env_var("RELEASE"),
             capture_exceptions: true,
             send_default_pii: false,
             panic_hook: true,
@@ -145,7 +147,7 @@ impl Config {
         self
     }
 
-    /// Set the path to the `cronitor.yaml` config file.
+    /// Set the path to the `monitorio.yaml` (or `cronitor.yaml`) config file.
     pub fn with_config_path(mut self, path: impl Into<PathBuf>) -> Self {
         self.config_path = Some(path.into());
         self
@@ -240,7 +242,7 @@ impl Config {
     /// the application.
     ///
     /// ```
-    /// use cronitor::Config;
+    /// use monitorio::Config;
     /// use serde_json::Value;
     ///
     /// let config = Config::new().with_before_send(|mut event, _hint| {
@@ -325,7 +327,7 @@ impl Config {
         self.timeout
     }
 
-    /// The configured path to `cronitor.yaml`, if any.
+    /// The configured path to `monitorio.yaml` (or `cronitor.yaml`), if any.
     pub fn config_path(&self) -> Option<&Path> {
         self.config_path.as_deref()
     }
@@ -404,6 +406,10 @@ fn positive_seconds(seconds: f64) -> Option<Duration> {
         .filter(|d| !d.is_zero())
 }
 
-fn env_var(name: &str) -> Option<String> {
+fn env_var(suffix: &str) -> Option<String> {
+    read_env(&format!("MONITORIO_{suffix}")).or_else(|| read_env(&format!("CRONITOR_{suffix}")))
+}
+
+fn read_env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.trim().is_empty())
 }

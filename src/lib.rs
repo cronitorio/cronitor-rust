@@ -1,27 +1,27 @@
-//! Official Rust SDK for [Cronitor](https://cronitor.io).
+//! Official Rust SDK for [Monitor.io](https://monitor.io) (formerly Cronitor).
 //!
-//! Cronitor provides end-to-end monitoring for background jobs, websites, APIs and
+//! Monitor.io provides end-to-end monitoring for background jobs, websites, APIs and
 //! anything else that can send or receive an HTTP request. This crate wraps the
-//! [telemetry API](https://cronitor.io/docs/telemetry-api) and the
-//! [Monitor API](https://cronitor.io/docs/monitor-api), and sends errors and
-//! messages to Cronitor's error tracking.
+//! [telemetry API](https://monitor.io/docs/telemetry-api) and the
+//! [Monitor API](https://monitor.io/docs/monitor-api), and sends errors and
+//! messages to Monitor.io's error tracking.
 //!
 //! The API is blocking. From an async runtime, call it through
 //! `tokio::task::spawn_blocking` (or your runtime's equivalent).
 //!
 //! ```no_run
-//! use cronitor::{Client, PingOptions, State};
+//! use monitorio::{Client, PingOptions, State};
 //!
-//! let client = Client::from_env(); // reads CRONITOR_API_KEY etc.
+//! let client = Client::from_env(); // reads MONITORIO_API_KEY (or CRONITOR_API_KEY) etc.
 //! let monitor = client.monitor("send-invoices");
 //! monitor.ping(PingOptions::new().state(State::Run))?;
-//! # Ok::<(), cronitor::Error>(())
+//! # Ok::<(), monitorio::Error>(())
 //! ```
 //!
 //! # Error tracking
 //!
 //! With the ingest key of an Error App ([`Config::with_ingest_key`] or
-//! `CRONITOR_INGEST_KEY`), [`Client::capture_error`] and
+//! `MONITORIO_INGEST_KEY` / `CRONITOR_INGEST_KEY`), [`Client::capture_error`] and
 //! [`Client::capture_message`] send events, and a job run with
 //! [`Client::job`] that returns an `Err` or panics sends one bound to its
 //! monitor and run. Events are sent from a background thread:
@@ -29,9 +29,9 @@
 //!
 //! ```no_run
 //! use std::time::Duration;
-//! use cronitor::{CaptureOptions, Client};
+//! use monitorio::{CaptureOptions, Client};
 //!
-//! let client = Client::from_env(); // reads CRONITOR_INGEST_KEY etc.
+//! let client = Client::from_env(); // reads MONITORIO_INGEST_KEY (or CRONITOR_INGEST_KEY) etc.
 //! if let Err(error) = std::fs::read_to_string("orders.csv") {
 //!     client.capture_error(&error, CaptureOptions::new().monitor("import-orders"));
 //! }

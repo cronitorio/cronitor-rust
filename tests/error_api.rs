@@ -1,10 +1,10 @@
 use std::time::Duration;
 
-use cronitor::{
-    Client, Config, Error, ErrorAppListOptions, ErrorEventsOptions, ErrorGroupListOptions,
-};
 use httpmock::prelude::*;
 use httpmock::Method::PATCH;
+use monitorio::{
+    Client, Config, Error, ErrorAppListOptions, ErrorEventsOptions, ErrorGroupListOptions,
+};
 use serde_json::{json, Value};
 
 const API_KEY: &str = "error-api-key";

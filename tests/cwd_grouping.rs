@@ -3,8 +3,8 @@ mod common;
 
 use std::time::Duration;
 
-use cronitor::{CaptureOptions, Client, Config};
 use httpmock::prelude::*;
+use monitorio::{CaptureOptions, Client, Config};
 use serde_json::Value;
 
 #[derive(Debug)]

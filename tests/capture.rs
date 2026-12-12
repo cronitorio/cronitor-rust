@@ -3,8 +3,8 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::Build;
-use cronitor::{CaptureOptions, Client, Config, Level};
 use httpmock::prelude::*;
+use monitorio::{CaptureOptions, Client, Config, Level};
 use serde_json::{json, Value};
 
 const FLUSH: Duration = Duration::from_secs(5);
@@ -45,16 +45,16 @@ fn capture_message_posts_a_gzipped_envelope_with_the_sentry_headers() {
         "application/x-sentry-envelope"
     );
     assert_eq!(envelope.headers["content-encoding"], "gzip");
-    assert_eq!(envelope.headers["user-agent"], cronitor::USER_AGENT);
+    assert_eq!(envelope.headers["user-agent"], monitorio::USER_AGENT);
     assert_eq!(
         envelope.headers["authorization"],
         format!(
-            "Sentry sentry_key={key}, sentry_version=7, sentry_client=cronitor-rust/{}",
+            "Sentry sentry_key={key}, sentry_version=7, sentry_client=monitorio-rust/{}",
             env!("CARGO_PKG_VERSION")
         )
     );
     assert!(!envelope.headers.contains_key("x-sentry-auth"));
-    let sdk = json!({"name": "cronitor-rust", "version": env!("CARGO_PKG_VERSION")});
+    let sdk = json!({"name": "monitorio-rust", "version": env!("CARGO_PKG_VERSION")});
     assert_eq!(envelope.header["event_id"], event_id.as_str());
     assert_eq!(envelope.header["sdk"], sdk);
     assert_eq!(
@@ -464,7 +464,7 @@ fn capture_error_sends_the_chain_oldest_first_with_the_call_site_stack() {
         .map(|f| f["function"].as_str().unwrap())
         .collect();
     assert!(
-        !functions.iter().any(|f| f.contains("cronitor::")),
+        !functions.iter().any(|f| f.contains("monitorio::")),
         "SDK frames are left out: {functions:?}"
     );
     let call_site = frames.last().unwrap();
@@ -560,9 +560,9 @@ fn frames_have_normalized_function_names_and_the_raw_name_beside_them() {
 
 mod generated {
     #[inline(never)]
-    pub fn report(client: &cronitor::Client) {
+    pub fn report(client: &monitorio::Client) {
         client
-            .capture_error(&super::DiskFull, cronitor::CaptureOptions::new())
+            .capture_error(&super::DiskFull, monitorio::CaptureOptions::new())
             .unwrap();
     }
 }

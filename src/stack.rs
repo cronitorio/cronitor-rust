@@ -125,7 +125,11 @@ impl Rules {
     /// functions of an optimized build have short names such as
     /// `capture_error<myapp::Failed>`, so the name alone is not enough.
     fn is_sdk(&self, raw: &str, path: Option<&str>) -> bool {
-        if raw.starts_with("cronitor::") || raw.starts_with("<cronitor::") {
+        if raw.starts_with("monitorio::")
+            || raw.starts_with("<monitorio::")
+            || raw.starts_with("cronitor::")
+            || raw.starts_with("<cronitor::")
+        {
             return true;
         }
         let Some(path) = path else {
@@ -256,16 +260,19 @@ fn package_of(path: &str) -> Option<String> {
     Some(name.replace('-', "_"))
 }
 
-/// True for a file under `cronitor-sdk-<version>/src/`, where the cargo
-/// registry unpacks this crate, or under `cronitor-sdk/src/`.
+/// True for a file under `monitorio-<version>/src/` or
+/// `cronitor-sdk-<version>/src/`, where the cargo registry unpacks this crate,
+/// or under `monitorio/src/` or `cronitor-sdk/src/`.
 fn in_sdk_package(path: &str) -> bool {
-    path.match_indices("/cronitor-sdk").any(|(at, name)| {
-        let rest = &path[at + name.len()..];
-        let (suffix, inside) = rest.split_once('/').unwrap_or((rest, ""));
-        let version = suffix
-            .strip_prefix('-')
-            .is_some_and(|version| version.starts_with(|c: char| c.is_ascii_digit()));
-        (suffix.is_empty() || version) && inside.starts_with("src/")
+    ["/monitorio", "/cronitor-sdk"].iter().any(|pkg| {
+        path.match_indices(pkg).any(|(at, name)| {
+            let rest = &path[at + name.len()..];
+            let (suffix, inside) = rest.split_once('/').unwrap_or((rest, ""));
+            let version = suffix
+                .strip_prefix('-')
+                .is_some_and(|version| version.starts_with(|c: char| c.is_ascii_digit()));
+            (suffix.is_empty() || version) && inside.starts_with("src/")
+        })
     })
 }
 
@@ -577,7 +584,10 @@ fn select(mut frames: Vec<Frame>, kind: Kind) -> Vec<Frame> {
     };
     let mut own = None;
     for (index, frame) in frames.iter().enumerate() {
-        if frame.sdk || (!frame.in_app && frame.raw.contains("cronitor::")) || made_the_error(frame)
+        if frame.sdk
+            || (!frame.in_app
+                && (frame.raw.contains("monitorio::") || frame.raw.contains("cronitor::")))
+            || made_the_error(frame)
         {
             own = Some(index);
         } else if frame.in_app {
@@ -1214,6 +1224,15 @@ mod tests {
         let own = |function: &str, file: Option<&str>| Frame::new(raw(function, file), &rules).sdk;
         let registry = "/home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f";
         assert!(own(
+            "<monitorio::client::Client>::job_with::<(), myapp::Failed, myapp::run>",
+            None
+        ));
+        assert!(own("monitorio::capture::guarded", None));
+        assert!(own(
+            "monitorio::job::<impl monitorio::client::Client>::job",
+            None
+        ));
+        assert!(own(
             "<cronitor::client::Client>::job_with::<(), myapp::Failed, myapp::run>",
             None
         ));
@@ -1224,6 +1243,10 @@ mod tests {
         ));
         // inlined in an optimized build: a short name, and the file says whose it is
         for file in [
+            format!("{registry}/monitorio-1.0.0/src/capture.rs"),
+            format!("{registry}/monitorio-12.0.0-rc.1/src/job.rs"),
+            "/home/dev/myapp/vendor/monitorio/src/job.rs".to_string(),
+            "C:\\Users\\dev\\.cargo\\registry\\src\\index.crates.io-6f17d22bba15001f\\monitorio-1.0.0\\src\\job.rs".to_string(),
             format!("{registry}/cronitor-sdk-3.0.0/src/capture.rs"),
             format!("{registry}/cronitor-sdk-12.0.0-rc.1/src/job.rs"),
             "/home/dev/myapp/vendor/cronitor-sdk/src/job.rs".to_string(),
@@ -1236,6 +1259,9 @@ mod tests {
         for file in [
             "/home/dev/cronitor-rust/tests/capture.rs".to_string(),
             "/home/dev/cronitor-rust/examples/job.rs".to_string(),
+            "/home/dev/monitorio-demo/src/main.rs".to_string(),
+            "/home/dev/monitorio-1.0.0/README.md".to_string(),
+            format!("{registry}/monitorio-extras-1.0.0/src/lib.rs"),
             "/home/dev/cronitor-sdk-demo/src/main.rs".to_string(),
             "/home/dev/cronitor-sdk-3.0.0/README.md".to_string(),
             format!("{registry}/cronitor-sdk-extras-1.0.0/src/lib.rs"),
@@ -1243,6 +1269,7 @@ mod tests {
         ] {
             assert!(!own("capture_error<myapp::Failed>", Some(&file)), "{file}");
         }
+        assert!(!own("monitorio_jobs::run", None));
         assert!(!own("cronitor_jobs::run", None));
     }
 

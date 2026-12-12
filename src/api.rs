@@ -315,6 +315,7 @@ impl Client {
 
 pub(crate) fn missing_api_key() -> Error {
     Error::Authentication(
-        "No api_key detected. Set CRONITOR_API_KEY or Config::with_api_key.".to_string(),
+        "No api_key detected. Set MONITORIO_API_KEY (or CRONITOR_API_KEY) or Config::with_api_key."
+            .to_string(),
     )
 }

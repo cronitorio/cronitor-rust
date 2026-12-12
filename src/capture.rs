@@ -629,7 +629,7 @@ impl Client {
     /// message. Pass a boxed or `anyhow` error as `&*error`:
     ///
     /// ```
-    /// use cronitor::{CaptureOptions, Client, Config};
+    /// use monitorio::{CaptureOptions, Client, Config};
     ///
     /// let client = Client::new(Config::new());
     /// let error: Box<dyn std::error::Error + Send + Sync> = "disk full".into();

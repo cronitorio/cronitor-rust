@@ -7,7 +7,7 @@ use crate::util::with_in_sdk;
 use crate::{Client, Error, Result};
 
 /// `User-Agent` sent with every request.
-pub const USER_AGENT: &str = concat!("cronitor-rust/", env!("CARGO_PKG_VERSION"));
+pub const USER_AGENT: &str = concat!("monitorio-rust/", env!("CARGO_PKG_VERSION"));
 
 /// Number of retries after the initial attempt.
 pub(crate) const MAX_RETRIES: u32 = 3;

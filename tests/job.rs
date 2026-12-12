@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use cronitor::{Client, Config, JobOptions};
 use httpmock::prelude::*;
+use monitorio::{Client, Config, JobOptions};
 use serde_json::json;
 
 const FAKE_API_KEY: &str = "ping-api-key";

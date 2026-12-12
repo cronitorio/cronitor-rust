@@ -5,8 +5,8 @@ mod common;
 use std::time::Duration;
 
 use anyhow::Context;
-use cronitor::{CaptureOptions, Client, Config};
 use httpmock::prelude::*;
+use monitorio::{CaptureOptions, Client, Config};
 
 const FLUSH: Duration = Duration::from_secs(5);
 
