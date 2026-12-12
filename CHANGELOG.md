@@ -5,6 +5,10 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.2.1] - 2026-12-12
+
+- Complete Monitor.io brand rename (`MonitorioLayer`, `MonitorioService`, `MonitorioMiddleware`) and docs.
+
 ## [3.2.0] - 2026-12-12
 
 Initial release of the `monitorio` crate (matching `cronitor-sdk` 3.2.0), the official

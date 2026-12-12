@@ -1,6 +1,6 @@
 [package]
 name = "monitorio"
-version = "3.2.0"
+version = "3.2.1"
 edition = "2021"
 rust-version = "1.75"
 description = "Official Rust SDK for Monitor.io: job monitoring, error tracking, telemetry pings and monitor configuration"
