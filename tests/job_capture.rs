@@ -571,7 +571,8 @@ fn ping_messages_built_from_errors_panics_and_return_values_hold_no_credentials(
     client
         .monitor("scrub-own")
         .ping(
-            monitorio::PingOptions::new().message("rotated api_key=k-secret-5 for ada@example.test"),
+            monitorio::PingOptions::new()
+                .message("rotated api_key=k-secret-5 for ada@example.test"),
         )
         .unwrap();
 

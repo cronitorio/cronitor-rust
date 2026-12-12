@@ -1,7 +1,7 @@
 use std::time::Duration;
 
-use httpmock::Method::PATCH;
 use httpmock::prelude::*;
+use httpmock::Method::PATCH;
 use monitorio::{
     Client, Config, Error, ErrorAppListOptions, ErrorEventsOptions, ErrorGroupListOptions,
 };

@@ -155,10 +155,10 @@ async fn tower_header_query_and_pii_filtering() {
 async fn axum_isolates_concurrent_requests_sets_transaction_and_works_with_catch_panic() {
     use std::sync::Arc;
 
-    use axum::Router;
     use axum::body::Body;
     use axum::extract::Path;
     use axum::routing::get;
+    use axum::Router;
     use monitorio::{add_breadcrumb, Breadcrumb, Scope};
     use tokio::sync::Barrier;
     use tower_http::catch_panic::CatchPanicLayer;
