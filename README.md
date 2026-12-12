@@ -1,5 +1,5 @@
 # Monitor.io Rust Library
-![Test](https://github.com/cronitorio/cronitor-rust/workflows/Test/badge.svg)
+![Test](https://github.com/monitor-io/monitorio-rust/workflows/Test/badge.svg)
 
 [Monitor.io](https://monitor.io/) (formerly Cronitor) provides end-to-end monitoring for background jobs, websites, APIs, and anything else that can send or receive an HTTP request. This library provides convenient access to the Monitor.io API from applications written in Rust. See our [API docs](https://monitor.io/docs/api) for detailed references on configuring monitors and sending telemetry pings.
 
@@ -946,4 +946,4 @@ Make your change. Add tests for your change. Make the tests, formatting and lint
     cargo clippy --all-targets -- -D warnings
     cargo test
 
-Push to your fork and [submit a pull request](https://github.com/cronitorio/cronitor-rust/compare/)
+Push to your fork and [submit a pull request](https://github.com/monitor-io/monitorio-rust/compare/)
