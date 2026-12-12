@@ -101,7 +101,7 @@ mod transport {
     #[test]
     fn a_dsn_as_the_ingest_key_sends_nothing_and_is_reported_once_without_its_value() {
         let _logs = common::record_logs();
-        let dsn = format!("https://{INGEST_KEY}@cronitor.link/1");
+        let dsn = format!("https://{INGEST_KEY}@ingest.monitor.io/1");
         let client = Client::new(Config::new().with_ingest_key(dsn));
         assert_eq!(client.capture_message("one", CaptureOptions::new()), None);
         assert_eq!(client.capture_message("two", CaptureOptions::new()), None);

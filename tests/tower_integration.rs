@@ -58,7 +58,7 @@ async fn tower_header_query_and_pii_filtering() {
     };
 
     let make_svc = |client: Client| {
-        let layer = monitorio::tower::CronitorLayer::new(client.clone());
+        let layer = monitorio::tower::MonitorioLayer::new(client.clone());
         ServiceBuilder::new()
             .layer(layer)
             .service_fn(move |req: Request<bool>| {
@@ -201,7 +201,7 @@ async fn axum_isolates_concurrent_requests_sets_transaction_and_works_with_catch
                 ""
             }),
         )
-        .layer(monitorio::tower::CronitorLayer::new(client.clone()))
+        .layer(monitorio::tower::MonitorioLayer::new(client.clone()))
         .layer(CatchPanicLayer::new());
 
     let req1 = Request::builder()
@@ -296,7 +296,7 @@ async fn axum_nested_router_keeps_original_uri_and_sanitizes_forwarded_proto_and
                 }
             }),
         )
-        .layer(monitorio::tower::CronitorLayer::new(client.clone()));
+        .layer(monitorio::tower::MonitorioLayer::new(client.clone()));
     let app = Router::new().nest("/api", inner);
 
     let req1 = Request::builder()

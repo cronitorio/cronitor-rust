@@ -8,7 +8,7 @@ use std::time::Duration;
 use httpmock::prelude::*;
 use monitorio::{add_breadcrumb, Breadcrumb, CaptureOptions, Client, Config};
 
-/// What every Cronitor SDK trims an event to: 200 KB of event JSON.
+/// What every Monitor.io SDK trims an event to: 200 KB of event JSON.
 const MAX_EVENT_BYTES: usize = 200 * 1000;
 
 /// Text that gzip cannot make much smaller.

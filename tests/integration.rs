@@ -1,10 +1,10 @@
-//! Integration tests that make real API calls to Cronitor.
+//! Integration tests that make real API calls to Monitor.io.
 //!
 //! They are ignored by `cargo test`, so that a run without an API key does
 //! not count them as passed. Run them with an API key and `--ignored`:
 //!
 //! ```sh
-//! export CRONITOR_TEST_API_KEY=your_api_key_here
+//! export MONITORIO_TEST_API_KEY=your_api_key_here
 //! cargo test --test integration -- --ignored --nocapture
 //! ```
 
@@ -34,7 +34,7 @@ fn client() -> Client {
 }
 
 #[test]
-#[ignore = "calls the real Cronitor API: needs CRONITOR_TEST_API_KEY"]
+#[ignore = "calls the real Monitor.io API: needs MONITORIO_TEST_API_KEY"]
 fn ping_endpoints_accept_every_state() {
     let client = client();
     let monitor = client.monitor(PING_TEST_KEY);
@@ -47,7 +47,7 @@ fn ping_endpoints_accept_every_state() {
 }
 
 #[test]
-#[ignore = "calls the real Cronitor API: needs CRONITOR_TEST_API_KEY"]
+#[ignore = "calls the real Monitor.io API: needs MONITORIO_TEST_API_KEY"]
 fn list_all_monitors() {
     let client = client();
     let monitors = client.list(ListOptions::new()).unwrap();
@@ -65,7 +65,7 @@ fn list_all_monitors() {
 }
 
 #[test]
-#[ignore = "calls the real Cronitor API: needs CRONITOR_TEST_API_KEY"]
+#[ignore = "calls the real Monitor.io API: needs MONITORIO_TEST_API_KEY"]
 fn list_all_monitors_auto_paginate() {
     let client = client();
     let all = client.list(ListOptions::new().auto_paginate(true)).unwrap();
@@ -79,7 +79,7 @@ fn list_all_monitors_auto_paginate() {
 }
 
 #[test]
-#[ignore = "calls the real Cronitor API: needs CRONITOR_TEST_API_KEY"]
+#[ignore = "calls the real Monitor.io API: needs MONITORIO_TEST_API_KEY"]
 fn list_with_pagination() {
     let client = client();
     let monitors = client.list(ListOptions::new().page_size(5)).unwrap();
@@ -91,7 +91,7 @@ fn list_with_pagination() {
 }
 
 #[test]
-#[ignore = "calls the real Cronitor API: needs CRONITOR_TEST_API_KEY"]
+#[ignore = "calls the real Monitor.io API: needs MONITORIO_TEST_API_KEY"]
 fn list_with_filter() {
     let client = client();
     let monitors = client.list(ListOptions::new().monitor_type("job")).unwrap();
@@ -102,7 +102,7 @@ fn list_with_filter() {
 }
 
 #[test]
-#[ignore = "calls the real Cronitor API: needs CRONITOR_TEST_API_KEY"]
+#[ignore = "calls the real Monitor.io API: needs MONITORIO_TEST_API_KEY"]
 fn list_with_search() {
     let client = client();
     let monitors = client.list(ListOptions::new().search("test job")).unwrap();
@@ -113,7 +113,7 @@ fn list_with_search() {
 }
 
 #[test]
-#[ignore = "calls the real Cronitor API: needs CRONITOR_TEST_API_KEY"]
+#[ignore = "calls the real Monitor.io API: needs MONITORIO_TEST_API_KEY"]
 fn list_specific_keys() {
     let client = client();
     let sample = client.list(ListOptions::new().page_size(2)).unwrap();
@@ -133,7 +133,7 @@ fn list_specific_keys() {
 }
 
 #[test]
-#[ignore = "calls the real Cronitor API: needs CRONITOR_TEST_API_KEY"]
+#[ignore = "calls the real Monitor.io API: needs MONITORIO_TEST_API_KEY"]
 fn monitor_data_structure() {
     let client = client();
     let monitors = client.list(ListOptions::new().page_size(1)).unwrap();

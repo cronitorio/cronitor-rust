@@ -1,4 +1,4 @@
-//! Thin HTTP layer over `ureq` adding retries and Cronitor's standard headers.
+//! Thin HTTP layer over `ureq` adding retries and Monitor.io's standard headers.
 
 use std::thread;
 use std::time::Duration;
@@ -90,7 +90,7 @@ impl Client {
             };
             let delay = self.retry_backoff * 2u32.pow(attempt);
             log::debug!(
-                "cronitor request failed ({retryable}); retry {} of {retries} in {delay:?}",
+                "monitorio request failed ({retryable}); retry {} of {retries} in {delay:?}",
                 attempt + 1
             );
             thread::sleep(delay);

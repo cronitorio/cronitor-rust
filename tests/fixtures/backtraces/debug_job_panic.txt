@@ -1,7 +1,7 @@
-   0: cronitor::capture::record_panic_stack
-             at /home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f/cronitor-sdk-3.0.0/src/capture.rs:238:21
-   1: cronitor::capture::install_panic_hook::{closure#0}::{closure#0}
-             at /home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f/cronitor-sdk-3.0.0/src/capture.rs:224:13
+   0: monitorio::capture::record_panic_stack
+             at /home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f/monitorio-3.2.0/src/capture.rs:238:21
+   1: monitorio::capture::install_panic_hook::{closure#0}::{closure#0}
+             at /home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f/monitorio-3.2.0/src/capture.rs:224:13
    2: <alloc::boxed::Box<dyn for<'a, 'b> core::ops::function::Fn<(&'a std::panic::PanicHookInfo<'b>,), Output = ()> + core::marker::Sync + core::marker::Send> as core::ops::function::Fn<(&std::panic::PanicHookInfo,)>>::call
              at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/alloc/src/boxed.rs:2289:9
    3: std::panicking::panic_with_hook
@@ -49,10 +49,10 @@
              at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:544:19
   25: std::panic::catch_unwind::<core::panic::unwind_safe::AssertUnwindSafe<probeapp::main::{closure#1}::{closure#0}>, core::result::Result<u32, alloc::string::String>>
              at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panic.rs:359:14
-  26: <cronitor::client::Client>::job_with::<u32, alloc::string::String, probeapp::main::{closure#1}::{closure#0}>
-             at /home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f/cronitor-sdk-3.0.0/src/job.rs:129:23
-  27: <cronitor::client::Client>::job::<u32, alloc::string::String, probeapp::main::{closure#1}::{closure#0}, &str>
-             at /home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f/cronitor-sdk-3.0.0/src/job.rs:102:14
+  26: <monitorio::client::Client>::job_with::<u32, alloc::string::String, probeapp::main::{closure#1}::{closure#0}>
+             at /home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f/monitorio-3.2.0/src/job.rs:129:23
+  27: <monitorio::client::Client>::job::<u32, alloc::string::String, probeapp::main::{closure#1}::{closure#0}, &str>
+             at /home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f/monitorio-3.2.0/src/job.rs:102:14
   28: probeapp::main::{closure#1}
              at ./src/main.rs:29:24
   29: <probeapp::main::{closure#1} as core::ops::function::FnOnce<()>>::call_once

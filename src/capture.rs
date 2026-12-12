@@ -141,7 +141,7 @@ impl CaptureOptions {
     /// Add a value to the event's `extra` data, for example a number, a
     /// string or `serde_json::json!({...})`.
     ///
-    /// Cronitor keeps 1000 characters of a value, counting the JSON text of
+    /// Monitor.io keeps 1000 characters of a value, counting the JSON text of
     /// a value that is not a string, and 50 values. A longer value is cut to
     /// that and at most 49 values are sent; `extra._trimmed` then says what
     /// was cut.
@@ -150,7 +150,7 @@ impl CaptureOptions {
         self
     }
 
-    /// Group the event by these parts instead of Cronitor's default grouping.
+    /// Group the event by these parts instead of Monitor.io's default grouping.
     /// Pass a one-element array for a single string. At most 32 parts of up
     /// to 1024 characters are sent.
     pub fn fingerprint<I, S>(mut self, parts: I) -> Self
@@ -761,11 +761,11 @@ impl Client {
     }
 
     /// Wait up to `timeout` for queued events to be sent. Returns `true`
-    /// when that was done in time and Cronitor accepted every event queued
+    /// when that was done in time and Monitor.io accepted every event queued
     /// since the last call of `flush` on this client or a clone of it.
     ///
     /// It returns `false` when the timeout passed first, and when an event
-    /// was lost: dropped because the queue was full or Cronitor was rate
+    /// was lost: dropped because the queue was full or Monitor.io was rate
     /// limiting, rejected, or not delivered. Lost events are not sent again;
     /// the reason is logged. With no ingest key nothing is queued and the
     /// result is `true`.
@@ -1095,7 +1095,7 @@ fn guarded(capture: impl FnOnce() -> Option<String>) -> Option<String> {
     with_in_sdk(|| {
         with_sdk_formatting(|| panic::catch_unwind(AssertUnwindSafe(capture))).unwrap_or_else(
             |_| {
-                log::warn!("Cronitor could not capture an event: the capture panicked.");
+                log::warn!("Monitor.io could not capture an event: the capture panicked.");
                 None
             },
         )

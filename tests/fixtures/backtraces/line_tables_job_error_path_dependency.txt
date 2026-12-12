@@ -1,21 +1,21 @@
    0: {closure#0}
-             at /home/dev/cronitor-rust/src/capture.rs:421:33
-   1: call_once<core::option::Option<alloc::string::String>, cronitor::capture::{impl#5}::capture_job_failure::{closure_env#0}>
+             at /home/dev/monitorio-rust/src/capture.rs:421:33
+   1: call_once<core::option::Option<alloc::string::String>, monitorio::capture::{impl#5}::capture_job_failure::{closure_env#0}>
              at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/panic/unwind_safe.rs:275:9
-   2: do_call<core::panic::unwind_safe::AssertUnwindSafe<cronitor::capture::{impl#5}::capture_job_failure::{closure_env#0}>, core::option::Option<alloc::string::String>>
+   2: do_call<core::panic::unwind_safe::AssertUnwindSafe<monitorio::capture::{impl#5}::capture_job_failure::{closure_env#0}>, core::option::Option<alloc::string::String>>
              at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:581:40
-   3: catch_unwind<core::option::Option<alloc::string::String>, core::panic::unwind_safe::AssertUnwindSafe<cronitor::capture::{impl#5}::capture_job_failure::{closure_env#0}>>
+   3: catch_unwind<core::option::Option<alloc::string::String>, core::panic::unwind_safe::AssertUnwindSafe<monitorio::capture::{impl#5}::capture_job_failure::{closure_env#0}>>
              at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:544:19
-   4: catch_unwind<core::panic::unwind_safe::AssertUnwindSafe<cronitor::capture::{impl#5}::capture_job_failure::{closure_env#0}>, core::option::Option<alloc::string::String>>
+   4: catch_unwind<core::panic::unwind_safe::AssertUnwindSafe<monitorio::capture::{impl#5}::capture_job_failure::{closure_env#0}>, core::option::Option<alloc::string::String>>
              at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panic.rs:359:14
-   5: guarded<cronitor::capture::{impl#5}::capture_job_failure::{closure_env#0}>
-             at /home/dev/cronitor-rust/src/capture.rs:595:5
+   5: guarded<monitorio::capture::{impl#5}::capture_job_failure::{closure_env#0}>
+             at /home/dev/monitorio-rust/src/capture.rs:595:5
    6: capture_job_failure
-             at /home/dev/cronitor-rust/src/capture.rs:411:24
+             at /home/dev/monitorio-rust/src/capture.rs:411:24
    7: job_with<u32, probeapp::jobs::import::ImportError, fn() -> core::result::Result<u32, probeapp::jobs::import::ImportError>>
-             at /home/dev/cronitor-rust/src/job.rs:153:26
+             at /home/dev/monitorio-rust/src/job.rs:153:26
    8: job<u32, probeapp::jobs::import::ImportError, fn() -> core::result::Result<u32, probeapp::jobs::import::ImportError>, &str>
-             at /home/dev/cronitor-rust/src/job.rs:102:14
+             at /home/dev/monitorio-rust/src/job.rs:102:14
    9: main
              at ./src/main.rs:25:28
   10: call_once<fn(), ()>

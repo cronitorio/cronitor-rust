@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use crate::http::describe_transport;
 
-/// Cronitor's hosts of each region, in the order they are tried. They take
+/// Monitor.io's hosts of each region, in the order they are tried. They take
 /// pings and error events.
 const US: [&str; 3] = [
     "https://ingest.monitor.io",
@@ -66,7 +66,7 @@ impl Fallback {
                         return Err(err);
                     }
                     log::debug!(
-                        "cronitor host {host} did not answer ({}); trying the next one",
+                        "monitorio host {host} did not answer ({}); trying the next one",
                         describe_transport(&err)
                     );
                     tried += 1;

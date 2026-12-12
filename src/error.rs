@@ -2,7 +2,7 @@ use std::fmt;
 
 use crate::http::without_url;
 
-/// Errors returned by the Cronitor SDK.
+/// Errors returned by the Monitor.io SDK.
 ///
 /// The `Display` and `Debug` forms never print the URL of a request: the URL
 /// of a ping holds the API key or the ingest key.

@@ -216,7 +216,7 @@ impl Client {
             .clone()
     }
 
-    /// Send queued monitor attributes to Cronitor with [`Client::put`] and
+    /// Send queued monitor attributes to Monitor.io with [`Client::put`] and
     /// clear the queue. Does nothing when the queue is empty.
     ///
     /// Call this once at startup (after your jobs are registered) or from
@@ -258,7 +258,7 @@ fn send_ping(monitor: &Monitor, options: PingOptions) {
         }
         with_in_sdk(|| {
             log::error!(
-                "Cronitor could not send the {state} ping for '{}': {reason}",
+                "Monitor.io could not send the {state} ping for '{}': {reason}",
                 monitor.key()
             );
         });

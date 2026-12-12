@@ -8,7 +8,7 @@ use monitorio::{Client, Config, Error};
 const FAKE_API_KEY: &str = "cb54ac4fd16142469f2d84fc1bbebd84XXXDEADXXX";
 
 fn fixture() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cronitor.yaml")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/monitorio.yaml")
 }
 
 fn fixture_doc() -> serde_yaml::Value {
@@ -154,7 +154,7 @@ fn generate_config_writes_as_yaml_to_the_config_path() {
         then.status(200)
             .body("jobs:\n  exported:\n    schedule: '0 0 * * *'\n");
     });
-    let dir = std::env::temp_dir().join(format!("cronitor-rust-test-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("monitorio-rust-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("generated.yaml");
 

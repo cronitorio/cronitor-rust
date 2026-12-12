@@ -572,7 +572,7 @@ fn select(mut frames: Vec<Frame>, kind: Kind) -> Vec<Frame> {
         }
     }
     // The newest frames of a capture are this crate's, with standard library
-    // frames such as `catch_unwind::<cronitor::..>` and `__rust_try` between them.
+    // frames such as `catch_unwind::<monitorio::..>` and `__rust_try` between them.
     // The newest frames of an `anyhow` backtrace are those that made the error.
     // The newest frames of a `tracing` event are the dispatch of `tracing`
     // to the layer; generic frames of other crates between them name
@@ -658,7 +658,7 @@ fn short_filename(path: &str) -> String {
 }
 
 /// A function name that is the same for every compiler version and does not
-/// change with edits elsewhere in the code. Cronitor hashes it into the
+/// change with edits elsewhere in the code. Monitor.io hashes it into the
 /// group of an error.
 ///
 /// - `::h0123456789abcdef` is removed, and so are generic arguments;
@@ -820,7 +820,7 @@ fn frame_json(frame: &Frame, sources: &mut HashMap<String, Option<Vec<String>>>)
             json!(truncate(&frame.raw, MAX_LINE_LENGTH)),
         );
     }
-    // Cronitor groups by `module` when a frame has one, and by `filename` otherwise.
+    // Monitor.io groups by `module` when a frame has one, and by `filename` otherwise.
     if let Some(module) = module_of(&frame.function) {
         out.insert("module".into(), json!(truncate(&module, MAX_MODULE_LENGTH)));
     }
@@ -881,8 +881,8 @@ mod tests {
     use super::*;
 
     const PANIC: &str = "\
-   0: cronitor::job::record_panic
-             at /home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f/cronitor-sdk-2.1.0/src/job.rs:10:5
+   0: monitorio::job::record_panic
+             at /home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f/monitorio-3.2.0/src/job.rs:10:5
    1: <alloc::boxed::Box<dyn for<'a, 'b> core::ops::function::Fn<(&'a std::panic::PanicHookInfo<'b>,), Output = ()> + core::marker::Sync + core::marker::Send> as core::ops::function::Fn<(&std::panic::PanicHookInfo,)>>::call
              at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/alloc/src/boxed.rs:2289:9
    2: std::panicking::panic_with_hook
@@ -901,8 +901,8 @@ mod tests {
              at /home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f/serde_json-1.0.140/src/de.rs:2612:5
    9: std::panicking::catch_unwind::do_call::<myapp::main::{closure#0}, ()>
              at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:581:40
-  10: <cronitor::client::Client>::job_with::<(), alloc::string::String, myapp::main::{closure#0}>
-             at /home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f/cronitor-sdk-2.1.0/src/job.rs:99:23
+  10: <monitorio::client::Client>::job_with::<(), alloc::string::String, myapp::main::{closure#0}>
+             at /home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f/monitorio-3.2.0/src/job.rs:99:23
   11: myapp::main
   12: <unknown>
   13: main
@@ -911,12 +911,12 @@ mod tests {
 ";
 
     /// Rules for an application that runs in /home/dev/probeapp, with this
-    /// crate at /home/dev/cronitor-rust when it is not in the registry.
+    /// crate at /home/dev/monitorio-rust when it is not in the registry.
     fn rules() -> Rules {
         Rules {
             include: Vec::new(),
             exclude: Vec::new(),
-            sdk_sources: "/home/dev/cronitor-rust/src/".into(),
+            sdk_sources: "/home/dev/monitorio-rust/src/".into(),
             cwd: Some("/home/dev/probeapp".into()),
         }
     }
@@ -1001,15 +1001,15 @@ mod tests {
     #[test]
     fn a_capture_stack_starts_at_the_caller() {
         let text = "\
-   0: <cronitor::client::Client>::send_error::<myapp::Failed>
-   1: <cronitor::client::Client>::capture_error::<myapp::Failed>::{closure#0}
-   2: <core::panic::unwind_safe::AssertUnwindSafe<<cronitor::client::Client>::capture_error<myapp::Failed>::{closure#0}> as core::ops::function::FnOnce<()>>::call_once
+   0: <monitorio::client::Client>::send_error::<myapp::Failed>
+   1: <monitorio::client::Client>::capture_error::<myapp::Failed>::{closure#0}
+   2: <core::panic::unwind_safe::AssertUnwindSafe<<monitorio::client::Client>::capture_error<myapp::Failed>::{closure#0}> as core::ops::function::FnOnce<()>>::call_once
    3: __rust_try
-   4: std::panic::catch_unwind::<core::panic::unwind_safe::AssertUnwindSafe<<cronitor::client::Client>::capture_error<myapp::Failed>::{closure#0}>, core::option::Option<alloc::string::String>>
-   5: cronitor::capture::guarded
-   6: <cronitor::client::Client>::capture_error::<myapp::Failed>
-   7: myapp::report::<cronitor::client::Client>
-   8: <cronitor::client::Client>::job_with::<(), myapp::Failed, myapp::main::{closure#0}>
+   4: std::panic::catch_unwind::<core::panic::unwind_safe::AssertUnwindSafe<<monitorio::client::Client>::capture_error<myapp::Failed>::{closure#0}>, core::option::Option<alloc::string::String>>
+   5: monitorio::capture::guarded
+   6: <monitorio::client::Client>::capture_error::<myapp::Failed>
+   7: myapp::report::<monitorio::client::Client>
+   8: <monitorio::client::Client>::job_with::<(), myapp::Failed, myapp::main::{closure#0}>
    9: myapp::main
 ";
         let functions: Vec<String> = select(resolve(text, &rules()), Kind::Capture)
@@ -1018,7 +1018,7 @@ mod tests {
             .collect();
         assert_eq!(
             functions,
-            ["myapp::main", "myapp::report::<cronitor::client::Client>"]
+            ["myapp::main", "myapp::report::<monitorio::client::Client>"]
         );
     }
 
@@ -1252,13 +1252,13 @@ mod tests {
             "/home/dev/myapp/vendor/cronitor-sdk/src/job.rs".to_string(),
             "C:\\Users\\dev\\.cargo\\registry\\src\\index.crates.io-6f17d22bba15001f\\cronitor-sdk-3.0.0\\src\\job.rs".to_string(),
             // this checkout, as a path dependency
-            "/home/dev/cronitor-rust/src/capture.rs".to_string(),
+            "/home/dev/monitorio-rust/src/capture.rs".to_string(),
         ] {
             assert!(own("capture_error<myapp::Failed>", Some(&file)), "{file}");
         }
         for file in [
-            "/home/dev/cronitor-rust/tests/capture.rs".to_string(),
-            "/home/dev/cronitor-rust/examples/job.rs".to_string(),
+            "/home/dev/monitorio-rust/tests/capture.rs".to_string(),
+            "/home/dev/monitorio-rust/examples/job.rs".to_string(),
             "/home/dev/monitorio-demo/src/main.rs".to_string(),
             "/home/dev/monitorio-1.0.0/README.md".to_string(),
             format!("{registry}/monitorio-extras-1.0.0/src/lib.rs"),
@@ -1280,11 +1280,11 @@ mod tests {
             .into_iter()
             .map(|frame| {
                 assert!(
-                    !frame.raw.contains("cronitor::") || !frame.in_app,
+                    !frame.raw.contains("monitorio::") || !frame.in_app,
                     "{frame:?}"
                 );
                 let path = frame.path.unwrap_or_default();
-                assert!(!path.contains("cronitor"), "an SDK file: {path}");
+                assert!(!path.contains("monitorio"), "an SDK file: {path}");
                 (frame.function, frame.in_app)
             })
             .collect()
@@ -1300,7 +1300,7 @@ mod tests {
     // The files under tests/fixtures/backtraces hold the text of `Backtrace`
     // as this crate read it in a small application (`probeapp`) built in each
     // profile. Only the directories are rewritten: the SDK is where the
-    // cargo registry would unpack it, or at /home/dev/cronitor-rust.
+    // cargo registry would unpack it, or at /home/dev/monitorio-rust.
 
     #[test]
     fn a_debug_build_marks_the_frames_of_the_application() {
@@ -1490,12 +1490,12 @@ mod tests {
             ("myapp::jobs::Worker::run::{{closure}}", "myapp::jobs::Worker::run::{closure}"),
             ("<myapp::jobs::Worker>::run::{closure#0}", "myapp::jobs::Worker::run::{closure}"),
             (
-                "cronitor::job::<impl cronitor::client::Client>::job_with",
-                "cronitor::client::Client::job_with",
+                "monitorio::job::<impl monitorio::client::Client>::job_with",
+                "monitorio::client::Client::job_with",
             ),
             (
-                "<cronitor::client::Client>::job_with::<u32, alloc::string::String, myapp::main::{closure#1}>",
-                "cronitor::client::Client::job_with",
+                "<monitorio::client::Client>::job_with::<u32, alloc::string::String, myapp::main::{closure#1}>",
+                "monitorio::client::Client::job_with",
             ),
             (
                 "<myapp::jobs::Worker as myapp::jobs::Task>::step",
@@ -1510,7 +1510,7 @@ mod tests {
                 "<alloc::vec::Vec as core::ops::index::Index>::index",
             ),
             // generic arguments
-            ("myapp::report::<cronitor::client::Client>", "myapp::report"),
+            ("myapp::report::<monitorio::client::Client>", "myapp::report"),
             ("std::rt::lang_start::<()>::{closure#0}", "std::rt::lang_start::{closure}"),
             (
                 "std::panicking::catch_unwind::do_call::<myapp::main::{closure#0}, ()>",
@@ -1540,7 +1540,7 @@ mod tests {
             ),
             ("{closure#0}<myapp::ImportError>", "{closure}"),
             (
-                "guarded<cronitor::capture::{impl#5}::capture_error::{closure_env#0}<myapp::ImportError>>",
+                "guarded<monitorio::capture::{impl#5}::capture_error::{closure_env#0}<myapp::ImportError>>",
                 "guarded",
             ),
             ("myapp::jobs::run", "myapp::jobs::run"),
@@ -1560,14 +1560,14 @@ mod tests {
             ("myapp::main", Some("myapp")),
             ("myapp::main::{closure#1}::{closure#0}", Some("myapp")),
             ("myapp::jobs::import::{{closure}}", Some("myapp::jobs")),
-            ("myapp::report::<cronitor::client::Client>", Some("myapp")),
+            ("myapp::report::<monitorio::client::Client>", Some("myapp")),
             ("std::rt::lang_start::<()>::{closure#0}", Some("std::rt")),
             ("<myapp::jobs::Worker as myapp::Task>::step", Some("myapp::jobs")),
             ("<myapp::jobs::Worker>::run::{closure#0}", Some("myapp::jobs::Worker")),
             ("myapp::jobs::Worker::run::{{closure}}", Some("myapp::jobs::Worker")),
             (
-                "cronitor::job::<impl cronitor::client::Client>::job_with",
-                Some("cronitor::client::Client"),
+                "monitorio::job::<impl monitorio::client::Client>::job_with",
+                Some("monitorio::client::Client"),
             ),
             (
                 "<alloc::vec::Vec<u32> as core::ops::index::Index<usize>>::index",

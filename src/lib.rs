@@ -1,4 +1,4 @@
-//! Official Rust SDK for [Monitor.io](https://monitor.io) (formerly Cronitor).
+//! Official Rust SDK for [Monitor.io](https://monitor.io).
 //!
 //! Monitor.io provides end-to-end monitoring for background jobs, websites, APIs and
 //! anything else that can send or receive an HTTP request. This crate wraps the

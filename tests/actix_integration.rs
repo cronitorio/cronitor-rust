@@ -70,7 +70,7 @@ fn actix_captures_5xx_ignores_4xx_and_captures_handler_panic_with_request() {
 
         let app = init_service(
             App::new()
-                .wrap(monitorio::actix::Cronitor::new(client.clone()))
+                .wrap(monitorio::actix::Monitorio::new(client.clone()))
                 .route(
                     "/orders/{id}/explode",
                     web::get().to(|| async {
@@ -203,7 +203,7 @@ fn actix_with_send_default_pii_sends_cookies_remote_addr_and_user_ip() {
         let c = client.clone();
         let app = init_service(
             App::new()
-                .wrap(monitorio::actix::Cronitor::new(client.clone()))
+                .wrap(monitorio::actix::Monitorio::new(client.clone()))
                 .route(
                     "/profile",
                     web::get().to(move || {
@@ -282,7 +282,7 @@ fn actix_with_error_type_walks_custom_response_error_source_chain() {
         let app = init_service(
             App::new()
                 .wrap(
-                    monitorio::actix::Cronitor::new(client.clone())
+                    monitorio::actix::Monitorio::new(client.clone())
                         .with_error_type::<CustomAppError>(),
                 )
                 .route(

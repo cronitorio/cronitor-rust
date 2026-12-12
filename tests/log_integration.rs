@@ -33,7 +33,7 @@ impl log::Log for InnerRecorder {
 }
 
 #[test]
-fn log_logger_captures_errors_adds_breadcrumbs_forwards_and_skips_cronitor() {
+fn log_logger_captures_errors_adds_breadcrumbs_forwards_and_skips_sdk() {
     let key = "31000000000000000000000000000001";
     let server = MockServer::start();
     common::collect_envelopes(&server, "/e", 200);

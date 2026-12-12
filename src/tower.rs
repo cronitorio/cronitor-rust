@@ -1,7 +1,7 @@
 //! Integration with [`tower`](https://docs.rs/tower) services and
 //! [`axum`](https://docs.rs/axum) routers.
 //!
-//! [`CronitorLayer`] binds a per-request [`crate::Scope`] populated with HTTP
+//! [`MonitorioLayer`] binds a per-request [`crate::Scope`] populated with HTTP
 //! request metadata (and, with the `axum` feature enabled, the matched route
 //! transaction and client IP) to every request future via
 //! [`crate::ScopeFutureExt::bind_scope`].
@@ -20,36 +20,36 @@ use crate::Client;
 /// A [`tower_layer::Layer`] that isolates a [`Scope`] per HTTP request and
 /// attaches request metadata to captured events.
 #[derive(Debug, Clone)]
-pub struct CronitorLayer {
+pub struct MonitorioLayer {
     client: Client,
 }
 
-impl CronitorLayer {
+impl MonitorioLayer {
     /// Create a layer configured with `client`.
     pub fn new(client: Client) -> Self {
         Self { client }
     }
 }
 
-impl<S> Layer<S> for CronitorLayer {
-    type Service = CronitorService<S>;
+impl<S> Layer<S> for MonitorioLayer {
+    type Service = MonitorioService<S>;
 
     fn layer(&self, inner: S) -> Self::Service {
-        CronitorService {
+        MonitorioService {
             inner,
             client: self.client.clone(),
         }
     }
 }
 
-/// A [`tower_service::Service`] created by [`CronitorLayer`].
+/// A [`tower_service::Service`] created by [`MonitorioLayer`].
 #[derive(Debug, Clone)]
-pub struct CronitorService<S> {
+pub struct MonitorioService<S> {
     inner: S,
     client: Client,
 }
 
-impl<S, B> Service<Request<B>> for CronitorService<S>
+impl<S, B> Service<Request<B>> for MonitorioService<S>
 where
     S: Service<Request<B>>,
 {

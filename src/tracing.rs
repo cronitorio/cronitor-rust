@@ -1,7 +1,7 @@
 //! Integration with [`tracing`](https://docs.rs/tracing) via
 //! [`tracing_subscriber::Layer`].
 //!
-//! By default, `ERROR` events are captured as Cronitor events and `WARN`/`INFO`
+//! By default, `ERROR` events are captured as Monitor.io events and `WARN`/`INFO`
 //! events are recorded as breadcrumbs on the active [`crate::Scope`].
 
 use std::error::Error as StdError;
@@ -33,21 +33,21 @@ const BREADCRUMB_ONLY_TARGETS: [&str; 3] = [
     "loco_rs::controller::middleware::catch_panic",
 ];
 
-/// Create a [`CronitorLayer`] that forwards `tracing` events to `client`.
-pub fn layer(client: Client) -> CronitorLayer {
-    CronitorLayer::new(client)
+/// Create a [`MonitorioLayer`] that forwards `tracing` events to `client`.
+pub fn layer(client: Client) -> MonitorioLayer {
+    MonitorioLayer::new(client)
 }
 
-/// A [`tracing_subscriber::Layer`] that captures `tracing` events as Cronitor
+/// A [`tracing_subscriber::Layer`] that captures `tracing` events as Monitor.io
 /// events and breadcrumbs.
 #[derive(Debug, Clone)]
-pub struct CronitorLayer {
+pub struct MonitorioLayer {
     client: Client,
     event_level: TracingLevel,
     breadcrumb_level: TracingLevel,
 }
 
-impl CronitorLayer {
+impl MonitorioLayer {
     /// Create a layer with default thresholds (`ERROR` for events, `INFO` for
     /// breadcrumbs).
     pub fn new(client: Client) -> Self {
@@ -58,8 +58,8 @@ impl CronitorLayer {
         }
     }
 
-    /// Set the minimum severity captured as Cronitor events (default `ERROR`).
-    /// Events at this level or more severe become Cronitor events.
+    /// Set the minimum severity captured as Monitor.io events (default `ERROR`).
+    /// Events at this level or more severe become Monitor.io events.
     pub fn event_level(mut self, level: TracingLevel) -> Self {
         self.event_level = level;
         self
@@ -74,7 +74,7 @@ impl CronitorLayer {
     }
 }
 
-impl<S> Layer<S> for CronitorLayer
+impl<S> Layer<S> for MonitorioLayer
 where
     S: Subscriber + for<'a> LookupSpan<'a>,
 {
@@ -105,7 +105,7 @@ where
     }
 }
 
-impl CronitorLayer {
+impl MonitorioLayer {
     fn capture_event(&self, event: &Event<'_>, target: &str, origin: &Origin) {
         let meta = event.metadata();
         let mapped_level = map_level(*meta.level());

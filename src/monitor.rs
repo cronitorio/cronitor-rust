@@ -44,7 +44,7 @@ impl fmt::Display for State {
 
 /// Optional parameters for [`Monitor::ping`].
 ///
-/// See <https://cronitor.io/docs/telemetry-api#parameters> for the full list.
+/// See <https://monitor.io/docs/telemetry-api#parameters> for the full list.
 /// Unset parameters are omitted from the request.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PingOptions {
@@ -127,7 +127,7 @@ impl PingOptions {
     }
 }
 
-/// A handle to a single Cronitor monitor.
+/// A handle to a single Monitor.io monitor.
 ///
 /// Create one with [`Client::monitor`]. The client's API key, API version and
 /// environment can be overridden per instance.

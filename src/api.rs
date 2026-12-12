@@ -195,7 +195,7 @@ impl Client {
     ///
     /// `monitors` may be any serialisable values, e.g. `serde_json::Value`s
     /// built with `json!` or your own structs. See the
-    /// [Monitor API docs](https://cronitor.io/docs/monitor-api#attributes)
+    /// [Monitor API docs](https://monitor.io/docs/monitor-api#attributes)
     /// for the available attributes. A 400 response yields
     /// [`Error::ApiValidation`].
     pub fn put<T: Serialize>(&self, monitors: &[T], options: PutOptions) -> Result<Vec<Monitor>> {

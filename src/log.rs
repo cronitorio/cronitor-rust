@@ -1,7 +1,7 @@
 //! Integration with the [`log`](https://docs.rs/log) facade.
 //!
 //! Wraps any existing [`log::Log`] implementation so `ERROR` records are sent
-//! as Cronitor message events and `WARN`/`INFO` records are added as
+//! as Monitor.io message events and `WARN`/`INFO` records are added as
 //! breadcrumbs on the active [`crate::Scope`], while forwarding every record
 //! to the inner logger.
 
@@ -16,7 +16,7 @@ use crate::util::{display_text_bounded, in_sdk, is_sdk_target, with_in_sdk};
 use crate::{Client, Level};
 
 /// A [`log::Log`] wrapper that forwards records to an inner logger while
-/// capturing `ERROR` records as Cronitor events and `WARN`/`INFO` records as
+/// capturing `ERROR` records as Monitor.io events and `WARN`/`INFO` records as
 /// breadcrumbs.
 pub struct Logger {
     client: Client,

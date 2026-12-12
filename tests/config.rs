@@ -36,7 +36,7 @@ fn config_builders_set_the_in_app_prefixes() {
 fn config_builders_set_the_ingest_settings() {
     let config = Config::new()
         .with_ingest_key("0123456789abcdef0123456789abcdef")
-        .with_ingest_url("https://eu.cronitor.link/")
+        .with_ingest_url("https://eu.ingest.monitor.io/")
         .with_ingest_timeout(Duration::from_millis(1500))
         .with_release("2.4.1")
         .with_capture_exceptions(false)
@@ -46,7 +46,7 @@ fn config_builders_set_the_ingest_settings() {
         config.ingest_key(),
         Some("0123456789abcdef0123456789abcdef")
     );
-    assert_eq!(config.ingest_url(), "https://eu.cronitor.link");
+    assert_eq!(config.ingest_url(), "https://eu.ingest.monitor.io");
     assert_eq!(config.ingest_timeout(), Duration::from_millis(1500));
     assert_eq!(config.release(), Some("2.4.1"));
     assert!(!config.capture_exceptions());
@@ -57,10 +57,10 @@ fn config_builders_set_the_ingest_settings() {
 #[test]
 fn ingest_url_gets_https_and_keeps_a_path_prefix() {
     let url = |raw: &str| Config::new().with_ingest_url(raw).ingest_url().to_string();
-    assert_eq!(url("eu.cronitor.link"), "https://eu.cronitor.link");
+    assert_eq!(url("eu.ingest.monitor.io"), "https://eu.ingest.monitor.io");
     assert_eq!(
-        url(" proxy.internal:8443/cronitor// "),
-        "https://proxy.internal:8443/cronitor"
+        url(" proxy.internal:8443/monitorio// "),
+        "https://proxy.internal:8443/monitorio"
     );
     assert_eq!(url("http://127.0.0.1:9000"), "http://127.0.0.1:9000");
     assert_eq!(url("  "), "https://ingest.monitor.io");
@@ -79,7 +79,7 @@ fn config_builders_set_every_setting() {
         .with_api_version("2020-10-01")
         .with_environment("staging")
         .with_timeout(Duration::from_secs(30))
-        .with_config_path("./cronitor.yaml");
+        .with_config_path("./monitorio.yaml");
     assert_eq!(config.api_key(), Some("key123"));
     assert_eq!(config.api_version(), Some("2020-10-01"));
     assert_eq!(config.environment(), Some("staging"));
@@ -88,7 +88,7 @@ fn config_builders_set_every_setting() {
         config
             .config_path()
             .map(|p| p.to_string_lossy().into_owned()),
-        Some("./cronitor.yaml".to_string())
+        Some("./monitorio.yaml".to_string())
     );
 }
 

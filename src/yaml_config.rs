@@ -77,12 +77,12 @@ impl Client {
         read_yaml(path)
     }
 
-    /// Send the config file to Cronitor for validation without applying it.
+    /// Send the config file to Monitor.io for validation without applying it.
     pub fn validate_config(&self) -> Result<ConfigSummary> {
         self.sync_config(true)
     }
 
-    /// Sync the monitors in the config file to Cronitor.
+    /// Sync the monitors in the config file to Monitor.io.
     pub fn apply_config(&self) -> Result<ConfigSummary> {
         self.sync_config(false)
     }

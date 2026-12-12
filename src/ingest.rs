@@ -29,7 +29,7 @@ pub(crate) const SDK_NAME: &str = "monitorio-rust";
 pub(crate) const SDK_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Larger events are trimmed to this: 200 KB of event JSON, as in every
-/// Cronitor SDK. The server drops breadcrumbs, `contexts` and `extra` from
+/// Monitor.io SDK. The server drops breadcrumbs, `contexts` and `extra` from
 /// an envelope that does not fit one message of its queue, without a trace;
 /// trimmed here, the event says what it lost.
 pub(crate) const MAX_EVENT_BYTES: usize = 200 * 1000;
@@ -517,7 +517,7 @@ pub(crate) struct Transport {
     before_send: Option<BeforeSend>,
     queue: OnceLock<Option<SyncSender<Item>>>,
     dropped: Arc<AtomicU64>,
-    /// Events that Cronitor did not accept since the last [`Transport::flush`].
+    /// Events that Monitor.io did not accept since the last [`Transport::flush`].
     lost: Arc<AtomicU64>,
     /// The bytes of the events in the queue, see [`MAX_QUEUE_BYTES`].
     queued_bytes: Arc<AtomicUsize>,
@@ -624,12 +624,12 @@ impl Transport {
         self.lost.fetch_add(1, Ordering::Relaxed);
         let dropped = self.dropped.fetch_add(1, Ordering::Relaxed) + 1;
         if !crate::capture::in_panic_hook() && (dropped == 1 || dropped % 1000 == 0) {
-            log::warn!("Cronitor ingest queue is full, {dropped} event(s) dropped so far.");
+            log::warn!("Monitor.io ingest queue is full, {dropped} event(s) dropped so far.");
         }
     }
 
     /// Wait up to `timeout` for the events queued so far to be sent. True
-    /// when that happened in time and Cronitor accepted every event queued
+    /// when that happened in time and Monitor.io accepted every event queued
     /// since the last call.
     pub(crate) fn flush(&self, timeout: Duration) -> bool {
         self.wait(timeout, true)
@@ -684,7 +684,7 @@ impl Transport {
                     .spawn(move || worker.run(receiver))
                     .map_err(|err| {
                         if !crate::capture::in_panic_hook() {
-                            log::warn!("Cronitor could not start its ingest thread: {err}");
+                            log::warn!("Monitor.io could not start its ingest thread: {err}");
                         }
                     })
                     .ok()?;
@@ -752,7 +752,7 @@ impl Worker {
             Ok(event) => event,
             Err(()) => {
                 self.lost.fetch_add(1, Ordering::Relaxed);
-                log::warn!("Cronitor before_send panicked, the event was dropped.");
+                log::warn!("Monitor.io before_send panicked, the event was dropped.");
                 None
             }
         }
@@ -785,7 +785,7 @@ impl Worker {
                         });
                         if accepted.is_err() {
                             log::warn!(
-                                "Cronitor could not send an envelope: the ingest thread panicked."
+                                "Monitor.io could not send an envelope: the ingest thread panicked."
                             );
                         }
                         if !accepted.unwrap_or(false) {
@@ -804,7 +804,7 @@ impl Worker {
         });
     }
 
-    /// Send one event, or drop it while rate limited. True when Cronitor
+    /// Send one event, or drop it while rate limited. True when Monitor.io
     /// accepted it.
     fn deliver(&mut self, event_id: &str, payload: &[u8]) -> bool {
         if let Some(until) = self.rate_limited_until {
@@ -814,7 +814,7 @@ impl Worker {
                 if !self.reported_rate_limit {
                     self.reported_rate_limit = true;
                     log::warn!(
-                        "Cronitor is rate limited for {:.0} more seconds; dropping events until then.",
+                        "Monitor.io is rate limited for {:.0} more seconds; dropping events until then.",
                         left.as_secs_f64()
                     );
                 }
@@ -843,7 +843,7 @@ impl Worker {
             Ok(response) | Err(ureq::Error::Status(_, response)) => response,
             Err(err) => {
                 self.report_send_failure(format_args!(
-                    "Cronitor could not send an envelope: {}.",
+                    "Monitor.io could not send an envelope: {}.",
                     describe_transport(&err)
                 ));
                 return false;
@@ -862,7 +862,7 @@ impl Worker {
                 self.rate_limited_until = Some(Instant::now() + delay);
                 self.reported_rate_limit = false;
                 log::warn!(
-                    "Cronitor rate limited the envelope (HTTP 429); not sending for {:.0} seconds.",
+                    "Monitor.io rate limited the envelope (HTTP 429); not sending for {:.0} seconds.",
                     delay.as_secs_f64()
                 );
             }
@@ -875,7 +875,7 @@ impl Worker {
                 }
             }
             status => self.report_send_failure(format_args!(
-                "Cronitor rejected an envelope with HTTP {status}."
+                "Monitor.io rejected an envelope with HTTP {status}."
             )),
         }
         false
@@ -952,21 +952,21 @@ mod tests {
         for key in [
             "",
             "  ",
-            "https://cronitor.link/e",
-            "https://0123456789abcdef0123456789abcdef@cronitor.link/1",
+            "https://ingest.monitor.io/e",
+            "https://0123456789abcdef0123456789abcdef@ingest.monitor.io/1",
             "abc@host",
         ] {
             assert_eq!(
-                Credentials::new(key, "https://cronitor.link"),
+                Credentials::new(key, "https://ingest.monitor.io"),
                 None,
                 "{key:?}"
             );
         }
         for url in [
-            "ftp://cronitor.link",
+            "ftp://ingest.monitor.io",
             "https://",
             "https://host:port",
-            "cronitor.link",
+            "ingest.monitor.io",
         ] {
             assert_eq!(Credentials::new(KEY, url), None, "{url:?}");
         }

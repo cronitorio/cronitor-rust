@@ -203,7 +203,7 @@ pub struct ErrorApp {
     data: Option<Value>,
 }
 
-/// An error group: the events Cronitor grouped as one error.
+/// An error group: the events Monitor.io grouped as one error.
 ///
 /// List them with [`Client::list_error_groups`], or get a handle to one with
 /// [`Client::error_group`].

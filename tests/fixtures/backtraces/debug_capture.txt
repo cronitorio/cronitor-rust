@@ -1,20 +1,20 @@
-   0: <cronitor::client::Client>::send_error::<probeapp::jobs::import::ImportError>
-             at /home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f/cronitor-sdk-3.0.0/src/capture.rs:368:37
-   1: <cronitor::client::Client>::capture_error::<probeapp::jobs::import::ImportError>::{closure#0}
-             at /home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f/cronitor-sdk-3.0.0/src/capture.rs:353:25
-   2: <core::panic::unwind_safe::AssertUnwindSafe<<cronitor::client::Client>::capture_error<probeapp::jobs::import::ImportError>::{closure#0}> as core::ops::function::FnOnce<()>>::call_once
+   0: <monitorio::client::Client>::send_error::<probeapp::jobs::import::ImportError>
+             at /home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f/monitorio-3.2.0/src/capture.rs:368:37
+   1: <monitorio::client::Client>::capture_error::<probeapp::jobs::import::ImportError>::{closure#0}
+             at /home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f/monitorio-3.2.0/src/capture.rs:353:25
+   2: <core::panic::unwind_safe::AssertUnwindSafe<<monitorio::client::Client>::capture_error<probeapp::jobs::import::ImportError>::{closure#0}> as core::ops::function::FnOnce<()>>::call_once
              at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/panic/unwind_safe.rs:275:9
-   3: std::panicking::catch_unwind::do_call::<core::panic::unwind_safe::AssertUnwindSafe<<cronitor::client::Client>::capture_error<probeapp::jobs::import::ImportError>::{closure#0}>, core::option::Option<alloc::string::String>>
+   3: std::panicking::catch_unwind::do_call::<core::panic::unwind_safe::AssertUnwindSafe<<monitorio::client::Client>::capture_error<probeapp::jobs::import::ImportError>::{closure#0}>, core::option::Option<alloc::string::String>>
              at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:581:40
    4: __rust_try
-   5: std::panicking::catch_unwind::<core::option::Option<alloc::string::String>, core::panic::unwind_safe::AssertUnwindSafe<<cronitor::client::Client>::capture_error<probeapp::jobs::import::ImportError>::{closure#0}>>
+   5: std::panicking::catch_unwind::<core::option::Option<alloc::string::String>, core::panic::unwind_safe::AssertUnwindSafe<<monitorio::client::Client>::capture_error<probeapp::jobs::import::ImportError>::{closure#0}>>
              at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:544:19
-   6: std::panic::catch_unwind::<core::panic::unwind_safe::AssertUnwindSafe<<cronitor::client::Client>::capture_error<probeapp::jobs::import::ImportError>::{closure#0}>, core::option::Option<alloc::string::String>>
+   6: std::panic::catch_unwind::<core::panic::unwind_safe::AssertUnwindSafe<<monitorio::client::Client>::capture_error<probeapp::jobs::import::ImportError>::{closure#0}>, core::option::Option<alloc::string::String>>
              at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panic.rs:359:14
-   7: cronitor::capture::guarded::<<cronitor::client::Client>::capture_error<probeapp::jobs::import::ImportError>::{closure#0}>
-             at /home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f/cronitor-sdk-3.0.0/src/capture.rs:595:5
-   8: <cronitor::client::Client>::capture_error::<probeapp::jobs::import::ImportError>
-             at /home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f/cronitor-sdk-3.0.0/src/capture.rs:353:9
+   7: monitorio::capture::guarded::<<monitorio::client::Client>::capture_error<probeapp::jobs::import::ImportError>::{closure#0}>
+             at /home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f/monitorio-3.2.0/src/capture.rs:595:5
+   8: <monitorio::client::Client>::capture_error::<probeapp::jobs::import::ImportError>
+             at /home/dev/.cargo/registry/src/index.crates.io-6f17d22bba15001f/monitorio-3.2.0/src/capture.rs:353:9
    9: probeapp::jobs::import::capture
              at ./src/jobs/import.rs:19:12
   10: probeapp::jobs::import::report

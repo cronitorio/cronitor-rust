@@ -328,7 +328,7 @@ impl Scope {
         self.contexts.insert(name, value);
     }
 
-    /// Append a breadcrumb, keeping at most the newest 50, as many as Cronitor stores.
+    /// Append a breadcrumb, keeping at most the newest 50, as many as Monitor.io stores.
     pub fn add_breadcrumb(&mut self, breadcrumb: Breadcrumb) {
         if let Some(ops) = &mut self.ops {
             ops.push((next_op_seq(), ScopeOp::AddBreadcrumb(breadcrumb.clone())));

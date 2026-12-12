@@ -231,7 +231,7 @@ impl Config {
     /// The hook gets every error and message event of the client once:
     /// events of `capture_error`, `capture_anyhow`, `capture_message`,
     /// panics, failed jobs and log records. It is not called for telemetry
-    /// pings. The event is the JSON object Cronitor receives, after the
+    /// pings. The event is the JSON object Monitor.io receives, after the
     /// SDK's own filters and with its stack frames, before it is trimmed to
     /// its size limit. The hook cannot change the `event_id`.
     ///
@@ -264,7 +264,7 @@ impl Config {
     /// application's ("in-app"), whatever the default rule says. Each entry
     /// is a module path prefix such as `"mylib"` or `"mylib::jobs"`.
     ///
-    /// Cronitor groups an error by its in-app frames and shows the newest of
+    /// Monitor.io groups an error by its in-app frames and shows the newest of
     /// them as where the error happened. By default a frame is in-app unless
     /// its source file belongs to the Rust toolchain, the cargo registry or
     /// a git dependency, or its crate is the standard library or a common

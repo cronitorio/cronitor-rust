@@ -242,7 +242,7 @@ fn custom_event_and_breadcrumb_levels() {
 }
 
 #[test]
-fn cronitor_prefixed_user_targets_and_field_caps_are_enforced() {
+fn sdk_prefixed_user_targets_and_field_caps_are_enforced() {
     let key = "30000000000000000000000000000004";
     let server = MockServer::start();
     common::collect_envelopes(&server, "/e", 200);

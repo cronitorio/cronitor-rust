@@ -1,5 +1,5 @@
-   0: <cronitor::client::Client>::send_error::<probeapp::jobs::import::ImportError>
-   1: cronitor::capture::guarded::<<cronitor::client::Client>::capture_error<probeapp::jobs::import::ImportError>::{closure#0}>
+   0: <monitorio::client::Client>::send_error::<probeapp::jobs::import::ImportError>
+   1: monitorio::capture::guarded::<<monitorio::client::Client>::capture_error<probeapp::jobs::import::ImportError>::{closure#0}>
    2: probeapp::main
    3: std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
    4: std::rt::lang_start::<()>::{closure#0}

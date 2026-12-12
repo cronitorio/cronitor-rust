@@ -1,6 +1,6 @@
 //! Integration with [`actix-web`](https://docs.rs/actix-web).
 //!
-//! Register [`Cronitor`] with `App::wrap` to bind an isolated [`crate::Scope`]
+//! Register [`Monitorio`] with `App::wrap` to bind an isolated [`crate::Scope`]
 //! with request metadata and route transaction to each request, and to
 //! automatically capture unhandled 5xx `actix_web::Error` responses.
 
@@ -25,12 +25,12 @@ type ErrorDowncast = fn(&ActixError) -> Option<&(dyn StdError + 'static)>;
 /// An [`actix_web::dev::Transform`] middleware that binds a per-request
 /// [`Scope`] and captures 5xx [`actix_web::Error`] responses.
 #[derive(Debug, Clone)]
-pub struct Cronitor {
+pub struct Monitorio {
     client: Client,
     downcasters: Vec<ErrorDowncast>,
 }
 
-impl Cronitor {
+impl Monitorio {
     /// Create a middleware configured with `client`.
     pub fn new(client: Client) -> Self {
         Self {
@@ -59,19 +59,19 @@ impl Cronitor {
     }
 }
 
-impl<S, B> Transform<S, ServiceRequest> for Cronitor
+impl<S, B> Transform<S, ServiceRequest> for Monitorio
 where
     S: Service<ServiceRequest, Response = ServiceResponse<B>, Error = ActixError>,
     S::Future: 'static,
 {
     type Response = ServiceResponse<B>;
     type Error = ActixError;
-    type Transform = CronitorMiddleware<S>;
+    type Transform = MonitorioMiddleware<S>;
     type InitError = ();
     type Future = Ready<Result<Self::Transform, Self::InitError>>;
 
     fn new_transform(&self, service: S) -> Self::Future {
-        ready(Ok(CronitorMiddleware {
+        ready(Ok(MonitorioMiddleware {
             service,
             client: self.client.clone(),
             downcasters: Arc::from(self.downcasters.as_slice()),
@@ -79,15 +79,15 @@ where
     }
 }
 
-/// The middleware service created by [`Cronitor`].
+/// The middleware service created by [`Monitorio`].
 #[derive(Debug)]
-pub struct CronitorMiddleware<S> {
+pub struct MonitorioMiddleware<S> {
     service: S,
     client: Client,
     downcasters: Arc<[ErrorDowncast]>,
 }
 
-impl<S, B> Service<ServiceRequest> for CronitorMiddleware<S>
+impl<S, B> Service<ServiceRequest> for MonitorioMiddleware<S>
 where
     S: Service<ServiceRequest, Response = ServiceResponse<B>, Error = ActixError>,
     S::Future: 'static,

@@ -23,7 +23,7 @@ fn report(client: &Client) {
     client.capture_error(&ImportFailed, CaptureOptions::new());
 }
 
-/// What Cronitor hashes for an exception with a stack (`stack_parts` in the
+/// What Monitor.io hashes for an exception with a stack (`stack_parts` in the
 /// server's grouping): the location and the function of each in-app frame.
 /// The location is the frame's `module`, or else its `filename`.
 fn grouping_parts(event: &Value) -> Vec<(String, String)> {
