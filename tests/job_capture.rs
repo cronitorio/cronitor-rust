@@ -6,8 +6,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use common::Build;
-use cronitor::{CaptureOptions, Client, Config, JobOptions};
 use httpmock::prelude::*;
+use monitorio::{CaptureOptions, Client, Config, JobOptions};
 use serde_json::{json, Value};
 
 const API_KEY: &str = "job-api-key";
@@ -117,7 +117,7 @@ fn a_failing_job_sends_the_fail_ping_then_one_unhandled_event_with_the_same_seri
     );
     assert!(!functions
         .iter()
-        .any(|f| f.starts_with("cronitor::") || f.starts_with("<cronitor::")));
+        .any(|f| f.starts_with("monitorio::") || f.starts_with("<monitorio::")));
 }
 
 #[test]
@@ -177,7 +177,7 @@ fn a_panicking_job_sends_the_stack_of_the_panic_and_resumes_it() {
         );
     }
     for hidden in [
-        "cronitor::",
+        "monitorio::",
         "core::panicking::",
         "rust_begin_unwind",
         "panic_with_hook",
@@ -571,7 +571,7 @@ fn ping_messages_built_from_errors_panics_and_return_values_hold_no_credentials(
     client
         .monitor("scrub-own")
         .ping(
-            cronitor::PingOptions::new().message("rotated api_key=k-secret-5 for ada@example.test"),
+            monitorio::PingOptions::new().message("rotated api_key=k-secret-5 for ada@example.test"),
         )
         .unwrap();
 

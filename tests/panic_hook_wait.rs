@@ -5,8 +5,8 @@ use std::panic::{self, AssertUnwindSafe};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use cronitor::{Client, Config};
 use httpmock::prelude::*;
+use monitorio::{Client, Config};
 
 /// How long the ingest host of this test takes to answer.
 const SLOW: Duration = Duration::from_millis(1200);

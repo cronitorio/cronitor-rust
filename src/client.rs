@@ -81,7 +81,8 @@ impl Client {
         client
     }
 
-    /// Create a client configured from the `CRONITOR_*` environment variables.
+    /// Create a client configured from the `MONITORIO_*` (or `CRONITOR_*`)
+    /// environment variables.
     pub fn from_env() -> Self {
         Self::new(Config::from_env())
     }

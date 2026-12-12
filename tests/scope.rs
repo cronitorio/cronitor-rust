@@ -7,11 +7,11 @@ use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
-use cronitor::{
+use httpmock::prelude::*;
+use monitorio::{
     add_breadcrumb, configure_scope, with_scope, Breadcrumb, CaptureOptions, Client, Config, Level,
     Scope, ScopeFutureExt, User,
 };
-use httpmock::prelude::*;
 use serde_json::{json, Value};
 
 const FLUSH: Duration = Duration::from_secs(5);

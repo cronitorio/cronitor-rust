@@ -8,8 +8,8 @@ mod common;
 
 use std::time::Duration;
 
-use cronitor::{CaptureOptions, Client, Config, Monitor};
 use httpmock::prelude::*;
+use monitorio::{CaptureOptions, Client, Config, Monitor};
 use serde_json::Value;
 use tracing::Level;
 use tracing_subscriber::layer::SubscriberExt;
@@ -34,7 +34,7 @@ fn client_for(server: &MockServer, ingest_key: &str) -> Client {
 
 fn with_layer<R>(client: &Client, f: impl FnOnce() -> R) -> R {
     let subscriber = tracing_subscriber::registry()
-        .with(cronitor::tracing::layer(client.clone()).breadcrumb_level(Level::DEBUG));
+        .with(monitorio::tracing::layer(client.clone()).breadcrumb_level(Level::DEBUG));
     tracing::subscriber::with_default(subscriber, f)
 }
 
@@ -54,10 +54,10 @@ fn http_client_debug_lines_of_a_ping_never_become_breadcrumbs() {
     common::collect_envelopes(&server, "/e", 200);
     let client = client_for(&server, ingest_key);
 
-    cronitor::with_scope(cronitor::Scope::clear, || {
+    monitorio::with_scope(monitorio::Scope::clear, || {
         with_layer(&client, || {
             let monitor: Monitor = client.monitor("heartbeat");
-            monitor.ping(cronitor::PingOptions::new()).unwrap();
+            monitor.ping(monitorio::PingOptions::new()).unwrap();
             log::debug!(target: "app::jobs", "app debug line");
             client.capture_message("after the ping", CaptureOptions::new());
         });
@@ -88,7 +88,7 @@ fn the_sdks_own_error_lines_never_become_events() {
     let client = client_for(&server, ingest_key);
     let no_key = Client::new(Config::new().with_panic_hook(false));
 
-    cronitor::with_scope(cronitor::Scope::clear, || {
+    monitorio::with_scope(monitorio::Scope::clear, || {
         with_layer(&client, || {
             // the run and complete pings fail, and the job logs it
             let done: Result<(), String> = client.job("nightly-import", || Ok(()));
@@ -96,11 +96,11 @@ fn the_sdks_own_error_lines_never_become_events() {
             // without a key every ping logs an error
             no_key
                 .monitor("heartbeat")
-                .ping(cronitor::PingOptions::new())
+                .ping(monitorio::PingOptions::new())
                 .unwrap();
             no_key
                 .monitor("heartbeat")
-                .ping(cronitor::PingOptions::new())
+                .ping(monitorio::PingOptions::new())
                 .unwrap();
         });
     });

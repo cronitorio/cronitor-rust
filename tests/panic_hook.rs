@@ -4,8 +4,8 @@ mod common;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use cronitor::{Client, Config};
 use httpmock::prelude::*;
+use monitorio::{Client, Config};
 
 #[test]
 fn a_panic_hook_installed_earlier_still_runs() {

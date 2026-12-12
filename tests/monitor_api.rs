@@ -1,5 +1,5 @@
-use cronitor::{Client, Config, Error};
 use httpmock::prelude::*;
+use monitorio::{Client, Config, Error};
 use serde_json::json;
 
 const FAKE_API_KEY: &str = "cb54ac4fd16142469f2d84fc1bbebd84XXXDEADXXX";
@@ -32,7 +32,7 @@ fn fetch_returns_parsed_monitor_with_auth_and_version_headers() {
         when.method(GET)
             .path("/api/monitors/send-invoices")
             .header("Authorization", EXPECTED_AUTH)
-            .header("User-Agent", cronitor::USER_AGENT)
+            .header("User-Agent", monitorio::USER_AGENT)
             .header("Cronitor-Version", "2020-10-01");
         then.status(200).json_body(body.clone());
     });
@@ -136,7 +136,7 @@ fn delete_maps_status_codes() {
         when.method(DELETE)
             .path("/api/monitors/gone")
             .header("Authorization", EXPECTED_AUTH)
-            .header("User-Agent", cronitor::USER_AGENT);
+            .header("User-Agent", monitorio::USER_AGENT);
         then.status(204);
     });
     server.mock(|when, then| {
@@ -167,7 +167,7 @@ fn pause_and_unpause_hit_the_pause_endpoint() {
         when.method(GET)
             .path("/api/monitors/abc/pause/24")
             .header("Authorization", EXPECTED_AUTH)
-            .header("User-Agent", cronitor::USER_AGENT);
+            .header("User-Agent", monitorio::USER_AGENT);
         then.status(200);
     });
     let unpause = server.mock(|when, then| {

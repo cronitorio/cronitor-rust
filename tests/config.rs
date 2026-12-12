@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use cronitor::{Client, Config, Error};
+use monitorio::{Client, Config, Error};
 
 #[test]
 fn config_new_has_spec_defaults() {
@@ -93,13 +93,13 @@ fn config_builders_set_every_setting() {
 }
 
 #[test]
-fn config_from_env_reads_cronitor_variables() {
+fn config_from_env_reads_monitorio_and_cronitor_variables() {
     // Environment variables are process-global, so this is the only test that
     // touches them; the assertions run under a single lock-free sequence.
-    let vars = [
-        ("CRONITOR_API_KEY", "env-key"),
+    let cronitor_vars = [
+        ("CRONITOR_API_KEY", "cronitor-key"),
         ("CRONITOR_API_VERSION", "2020-10-01"),
-        ("CRONITOR_ENVIRONMENT", "prod"),
+        ("CRONITOR_ENVIRONMENT", "staging"),
         ("CRONITOR_TIMEOUT", "25"),
         ("CRONITOR_CONFIG", "/etc/cronitor.yaml"),
         ("CRONITOR_INGEST_KEY", "0123456789abcdef0123456789abcdef"),
@@ -107,17 +107,34 @@ fn config_from_env_reads_cronitor_variables() {
         ("CRONITOR_INGEST_TIMEOUT", "2.5"),
         ("CRONITOR_RELEASE", "2.4.1"),
     ];
-    for (k, v) in vars {
+    let monitorio_vars = [
+        ("MONITORIO_API_KEY", "monitorio-key"),
+        ("MONITORIO_API_VERSION", "2025-01-01"),
+        ("MONITORIO_ENVIRONMENT", "prod"),
+        ("MONITORIO_TIMEOUT", "40"),
+        ("MONITORIO_CONFIG", "/etc/monitorio.yaml"),
+        ("MONITORIO_INGEST_KEY", "fedcba9876543210fedcba9876543210"),
+        ("MONITORIO_INGEST_URL", "eu.ingest.monitor.io"),
+        ("MONITORIO_INGEST_TIMEOUT", "7.5"),
+        ("MONITORIO_RELEASE", "3.0.0"),
+    ];
+    let clear_all = || {
+        for (k, _) in cronitor_vars.iter().chain(monitorio_vars.iter()) {
+            std::env::remove_var(k);
+        }
+    };
+    clear_all();
+
+    // 1. Legacy CRONITOR_* variables work as fallback.
+    for (k, v) in cronitor_vars {
         std::env::set_var(k, v);
     }
     let config = Config::from_env();
-    for (k, _) in vars {
-        std::env::remove_var(k);
-    }
+    clear_all();
 
-    assert_eq!(config.api_key(), Some("env-key"));
+    assert_eq!(config.api_key(), Some("cronitor-key"));
     assert_eq!(config.api_version(), Some("2020-10-01"));
-    assert_eq!(config.environment(), Some("prod"));
+    assert_eq!(config.environment(), Some("staging"));
     assert_eq!(config.timeout(), Duration::from_secs(25));
     assert_eq!(
         config
@@ -134,7 +151,69 @@ fn config_from_env_reads_cronitor_variables() {
     assert_eq!(config.release(), Some("2.4.1"));
     assert!(config.panic_hook());
 
+    // 2. MONITORIO_* variables work on their own.
+    for (k, v) in monitorio_vars {
+        std::env::set_var(k, v);
+    }
+    let config = Config::from_env();
+    clear_all();
+
+    assert_eq!(config.api_key(), Some("monitorio-key"));
+    assert_eq!(config.api_version(), Some("2025-01-01"));
+    assert_eq!(config.environment(), Some("prod"));
+    assert_eq!(config.timeout(), Duration::from_secs(40));
+    assert_eq!(
+        config
+            .config_path()
+            .map(|p| p.to_string_lossy().into_owned()),
+        Some("/etc/monitorio.yaml".to_string())
+    );
+    assert_eq!(
+        config.ingest_key(),
+        Some("fedcba9876543210fedcba9876543210")
+    );
+    assert_eq!(config.ingest_url(), "https://eu.ingest.monitor.io");
+    assert_eq!(config.ingest_timeout(), Duration::from_millis(7500));
+    assert_eq!(config.release(), Some("3.0.0"));
+
+    // 3. MONITORIO_* wins over CRONITOR_* when both are set.
+    for (k, v) in cronitor_vars.iter().chain(monitorio_vars.iter()) {
+        std::env::set_var(k, v);
+    }
+    let config = Config::from_env();
+    clear_all();
+
+    assert_eq!(config.api_key(), Some("monitorio-key"));
+    assert_eq!(config.api_version(), Some("2025-01-01"));
+    assert_eq!(config.environment(), Some("prod"));
+    assert_eq!(config.timeout(), Duration::from_secs(40));
+    assert_eq!(
+        config
+            .config_path()
+            .map(|p| p.to_string_lossy().into_owned()),
+        Some("/etc/monitorio.yaml".to_string())
+    );
+    assert_eq!(
+        config.ingest_key(),
+        Some("fedcba9876543210fedcba9876543210")
+    );
+    assert_eq!(config.ingest_url(), "https://eu.ingest.monitor.io");
+    assert_eq!(config.ingest_timeout(), Duration::from_millis(7500));
+    assert_eq!(config.release(), Some("3.0.0"));
+
+    // 4. Empty MONITORIO_* falls back to CRONITOR_*.
+    std::env::set_var("MONITORIO_API_KEY", "   ");
+    std::env::set_var("CRONITOR_API_KEY", "fallback-key");
+    let config = Config::from_env();
+    clear_all();
+    assert_eq!(config.api_key(), Some("fallback-key"));
+
     for bad in ["abc", "0", "-3", "nan", "inf", "1e400", ""] {
+        std::env::set_var("MONITORIO_INGEST_TIMEOUT", bad);
+        let config = Config::from_env();
+        std::env::remove_var("MONITORIO_INGEST_TIMEOUT");
+        assert_eq!(config.ingest_timeout(), Duration::from_secs(5), "{bad:?}");
+
         std::env::set_var("CRONITOR_INGEST_TIMEOUT", bad);
         let config = Config::from_env();
         std::env::remove_var("CRONITOR_INGEST_TIMEOUT");
@@ -142,11 +221,10 @@ fn config_from_env_reads_cronitor_variables() {
     }
 
     // Empty / unparsable values fall back to the defaults.
-    std::env::set_var("CRONITOR_API_KEY", "");
-    std::env::set_var("CRONITOR_TIMEOUT", "not-a-number");
+    std::env::set_var("MONITORIO_API_KEY", "");
+    std::env::set_var("MONITORIO_TIMEOUT", "not-a-number");
     let config = Config::from_env();
-    std::env::remove_var("CRONITOR_API_KEY");
-    std::env::remove_var("CRONITOR_TIMEOUT");
+    clear_all();
     assert_eq!(config.api_key(), None);
     assert_eq!(config.timeout(), Duration::from_secs(10));
 }

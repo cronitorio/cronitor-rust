@@ -3,8 +3,8 @@ mod common;
 
 use std::time::Duration;
 
-use cronitor::{add_breadcrumb, Breadcrumb, CaptureOptions, Client, Config};
 use httpmock::prelude::*;
+use monitorio::{add_breadcrumb, Breadcrumb, CaptureOptions, Client, Config};
 
 #[test]
 fn the_queue_holds_about_20_mb_of_events_not_1000_events_of_any_size() {

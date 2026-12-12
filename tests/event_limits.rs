@@ -5,8 +5,8 @@ use std::panic::{self, AssertUnwindSafe};
 use std::thread;
 use std::time::Duration;
 
-use cronitor::{add_breadcrumb, Breadcrumb, CaptureOptions, Client, Config};
 use httpmock::prelude::*;
+use monitorio::{add_breadcrumb, Breadcrumb, CaptureOptions, Client, Config};
 
 /// What every Cronitor SDK trims an event to: 200 KB of event JSON.
 const MAX_EVENT_BYTES: usize = 200 * 1000;

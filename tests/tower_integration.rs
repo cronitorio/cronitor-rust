@@ -6,9 +6,9 @@ use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use cronitor::{configure_scope, CaptureOptions, Client, Config, User};
 use http::{Request, Response, StatusCode};
 use httpmock::prelude::*;
+use monitorio::{configure_scope, CaptureOptions, Client, Config, User};
 use serde_json::json;
 use tower::{ServiceBuilder, ServiceExt};
 
@@ -58,7 +58,7 @@ async fn tower_header_query_and_pii_filtering() {
     };
 
     let make_svc = |client: Client| {
-        let layer = cronitor::tower::CronitorLayer::new(client.clone());
+        let layer = monitorio::tower::CronitorLayer::new(client.clone());
         ServiceBuilder::new()
             .layer(layer)
             .service_fn(move |req: Request<bool>| {
@@ -155,11 +155,11 @@ async fn tower_header_query_and_pii_filtering() {
 async fn axum_isolates_concurrent_requests_sets_transaction_and_works_with_catch_panic() {
     use std::sync::Arc;
 
+    use axum::Router;
     use axum::body::Body;
     use axum::extract::Path;
     use axum::routing::get;
-    use axum::Router;
-    use cronitor::{add_breadcrumb, Breadcrumb, Scope};
+    use monitorio::{add_breadcrumb, Breadcrumb, Scope};
     use tokio::sync::Barrier;
     use tower_http::catch_panic::CatchPanicLayer;
 
@@ -201,7 +201,7 @@ async fn axum_isolates_concurrent_requests_sets_transaction_and_works_with_catch
                 ""
             }),
         )
-        .layer(cronitor::tower::CronitorLayer::new(client.clone()))
+        .layer(monitorio::tower::CronitorLayer::new(client.clone()))
         .layer(CatchPanicLayer::new());
 
     let req1 = Request::builder()
@@ -296,7 +296,7 @@ async fn axum_nested_router_keeps_original_uri_and_sanitizes_forwarded_proto_and
                 }
             }),
         )
-        .layer(cronitor::tower::CronitorLayer::new(client.clone()));
+        .layer(monitorio::tower::CronitorLayer::new(client.clone()));
     let app = Router::new().nest("/api", inner);
 
     let req1 = Request::builder()

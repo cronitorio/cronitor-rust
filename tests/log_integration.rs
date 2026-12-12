@@ -7,8 +7,8 @@ use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use cronitor::{CaptureOptions, Client, Config, Level, Scope};
 use httpmock::prelude::*;
+use monitorio::{CaptureOptions, Client, Config, Level, Scope};
 
 const FLUSH: Duration = Duration::from_secs(5);
 
@@ -49,15 +49,16 @@ fn log_logger_captures_errors_adds_breadcrumbs_forwards_and_skips_cronitor() {
     };
 
     log::set_max_level(log::LevelFilter::Off);
-    cronitor::log::Logger::new(client.clone(), inner)
+    monitorio::log::Logger::new(client.clone(), inner)
         .install()
         .expect("install logger");
     assert!(log::max_level() >= log::LevelFilter::Info);
 
-    cronitor::with_scope(Scope::clear, || {
+    monitorio::with_scope(Scope::clear, || {
         log::info!(target: "app::billing", "loaded invoice {}", 7);
         log::warn!(target: "app::billing", "retrying gateway");
-        log::error!(target: "cronitor::ingest", "internal sdk warning");
+        log::error!(target: "monitorio::ingest", "internal sdk warning");
+        log::error!(target: "cronitor::ingest", "legacy internal sdk warning");
         log::error!(target: "cronitor_worker::jobs", "user crate failure");
         log::error!(target: "app::billing", "charge failed: {}", "declined");
     });
@@ -68,7 +69,7 @@ fn log_logger_captures_errors_adds_breadcrumbs_forwards_and_skips_cronitor() {
     assert!(recorded
         .iter()
         .any(|(lvl, target, msg)| *lvl == log::Level::Error
-            && target == "cronitor::ingest"
+            && target == "monitorio::ingest"
             && msg == "internal sdk warning"));
     assert!(recorded
         .iter()
@@ -116,7 +117,7 @@ fn log_logger_captures_errors_adds_breadcrumbs_forwards_and_skips_cronitor() {
         }
     });
 
-    cronitor::configure_scope(Scope::clear);
+    monitorio::configure_scope(Scope::clear);
     let bad_tls_client = Client::new(
         Config::new()
             .with_ingest_key("31000000000000000000000000000002")

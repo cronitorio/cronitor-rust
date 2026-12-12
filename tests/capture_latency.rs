@@ -6,8 +6,8 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use cronitor::{CaptureOptions, Client, Config};
 use httpmock::prelude::*;
+use monitorio::{CaptureOptions, Client, Config};
 
 #[derive(Debug)]
 struct ImportFailed;

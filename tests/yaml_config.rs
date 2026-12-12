@@ -2,8 +2,8 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use cronitor::{Client, Config, Error};
 use httpmock::prelude::*;
+use monitorio::{Client, Config, Error};
 
 const FAKE_API_KEY: &str = "cb54ac4fd16142469f2d84fc1bbebd84XXXDEADXXX";
 

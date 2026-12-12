@@ -1,7 +1,7 @@
-# Cronitor Rust Library
+# Monitor.io Rust Library
 ![Test](https://github.com/cronitorio/cronitor-rust/workflows/Test/badge.svg)
 
-[Cronitor](https://cronitor.io/) provides end-to-end monitoring for background jobs, websites, APIs, and anything else that can send or receive an HTTP request. This library provides convenient access to the Cronitor API from applications written in Rust. See our [API docs](https://cronitor.io/docs/api) for detailed references on configuring monitors and sending telemetry pings.
+[Monitor.io](https://monitor.io/) (formerly Cronitor) provides end-to-end monitoring for background jobs, websites, APIs, and anything else that can send or receive an HTTP request. This library provides convenient access to the Monitor.io API from applications written in Rust. See our [API docs](https://monitor.io/docs/api) for detailed references on configuring monitors and sending telemetry pings.
 
 In this guide:
 
@@ -18,24 +18,24 @@ In this guide:
 ## Installation
 
 ```
-cargo add cronitor-sdk
+cargo add monitorio
 ```
 
 or add it to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-cronitor-sdk = "3"
+monitorio = "1"
 ```
 
-The package is published as `cronitor-sdk` but the library is named `cronitor`, so import it as `use cronitor::...`.
+Import it as `use monitorio::...`. (`monitorio` 1.0 is the direct successor to the `cronitor-sdk` 3.x crate.)
 
 The crate requires Rust 1.75 or later. That is tested with the dependency versions in this repository's `Cargo.lock`. Cargo 1.75 does not look at the compiler version when it picks dependency versions, so a new project on an old compiler can get dependencies that need a newer one (on 1.75, `icu_collections` 2.x fails to build: it needs the 2024 edition). If a dependency fails for that reason, pin it to the version in this repository's `Cargo.lock` with `cargo update -p <crate> --precise <version>`.
 
 The API is blocking; from an async runtime call it through `tokio::task::spawn_blocking` (or your runtime's equivalent):
 
 ```rust
-let client = cronitor::Client::from_env();
+let client = monitorio::Client::from_env();
 let result = tokio::task::spawn_blocking(move || {
     client.job("send-invoices", || send_invoices())
 }).await?;
@@ -45,7 +45,7 @@ let result = tokio::task::spawn_blocking(move || {
 
 HTTPS uses `rustls` with the `aws-lc-rs` crypto provider by default and offers `X25519MLKEM768` hybrid post-quantum key exchange. Building requires a C compiler (and CMake on targets without `aws-lc-sys` prebuilt bindings).
 
-If your application enables `rustls`'s `ring` feature and calls `rustls::ClientConfig::builder()`, either install a process default (`rustls::crypto::ring::default_provider().install_default()`) or depend on `cronitor-sdk` with `default-features = false, features = ["ring"]` (no post-quantum key exchange in that mode).
+If your application enables `rustls`'s `ring` feature and calls `rustls::ClientConfig::builder()`, either install a process default (`rustls::crypto::ring::default_provider().install_default()`) or depend on `monitorio` with `default-features = false, features = ["ring"]` (no post-quantum key exchange in that mode).
 
 ## Monitoring Background Jobs
 
@@ -56,7 +56,7 @@ If your application enables `rustls`'s `ring` feature and calls `rustls::ClientC
 A process that ends without unwinding sends no `fail` event: a binary built with `panic = "abort"`, a panic during another panic, `std::process::abort`, `std::process::exit` inside the closure, or a signal that kills the process. Cronitor then has a `run` event with no end for that job.
 
 ```rust
-use cronitor::{Client, Config};
+use monitorio::{Client, Config};
 
 // your api keys can found here - https://cronitor.io/settings/api
 let client = Client::new(Config::from_env().with_api_key("apiKey123"));
@@ -76,7 +76,7 @@ The closure's `Ok` value is sent as the `complete` message (via its `Debug` form
 To sync attributes, provide an API key with monitor:write privileges. Attributes are queued when the job runs and sent with a single `put` request when you call `sync_monitors`; the library never spawns a background thread for this, so call it once at startup or from a deploy step.
 
 ```rust
-use cronitor::{Client, Config, JobOptions};
+use monitorio::{Client, Config, JobOptions};
 use serde_json::json;
 
 // Copy your SDK Integration key from https://cronitor.io/app/settings/api
@@ -99,7 +99,7 @@ client.sync_monitors()?;
 If you want to send heartbeat events, or want finer control over when/how [telemetry events](https://cronitor.io/docs/telemetry-api) are sent for your jobs, you can create a monitor instance and call the `ping` method.
 
 ```rust
-use cronitor::{Client, Config, PingOptions, State};
+use monitorio::{Client, Config, PingOptions, State};
 
 // your api keys can found here - https://cronitor.io/settings/api
 let config = Config::new()
@@ -136,13 +136,13 @@ Cronitor captures errors and messages natively, with no extra dependency. Events
 Set the ingest key of an Error App created in the Cronitor dashboard or with `Client::create_error_app`. The ingest URL is optional and defaults to `https://ingest.monitor.io`. It is the host for both telemetry pings and error events, so setting it once moves both. EU accounts set it to `https://eu.ingest.monitor.io` (`https://eu.cronitor.link` still works and is treated the same):
 
 ```rust
-use cronitor::{Client, Config};
+use monitorio::{Client, Config};
 
 let config = Config::from_env()
-    .with_ingest_key("<ingest_key>")                  // or CRONITOR_INGEST_KEY
-    // .with_ingest_url("https://eu.ingest.monitor.io") // EU accounts only, or CRONITOR_INGEST_URL
-    .with_environment("production")                    // optional, or CRONITOR_ENVIRONMENT
-    .with_release("2.4.1");                            // optional, or CRONITOR_RELEASE
+    .with_ingest_key("<ingest_key>")                  // or MONITORIO_INGEST_KEY (fallback: CRONITOR_INGEST_KEY)
+    // .with_ingest_url("https://eu.ingest.monitor.io") // EU accounts only, or MONITORIO_INGEST_URL
+    .with_environment("production")                    // optional, or MONITORIO_ENVIRONMENT
+    .with_release("2.4.1");                            // optional, or MONITORIO_RELEASE
 let client = Client::new(config);
 ```
 
@@ -153,7 +153,7 @@ When a host does not answer (a DNS, connection or TLS failure, or a timeout), th
 #### Capturing errors and messages
 
 ```rust
-use cronitor::{CaptureOptions, Level};
+use monitorio::{CaptureOptions, Level};
 use serde_json::json;
 
 if let Err(err) = import_orders() {
@@ -187,7 +187,7 @@ monitor.capture_message("Import finished with warnings", CaptureOptions::new().l
 Cronitor groups an error by the frames that belong to your application ("in-app" frames) and shows the newest of them as the place of the error. A frame is in-app unless its source file belongs to the Rust toolchain, the cargo registry or a git dependency, or its crate is the standard library or a common runtime or framework crate (`tokio`, `futures`, `hyper`, `tower`, `axum`, `actix`, `rayon`, `serde`, `tracing` and their families, among others). To change that for a crate or a module, list module path prefixes:
 
 ```rust
-use cronitor::{Client, Config};
+use monitorio::{Client, Config};
 
 let config = Config::from_env()
     .with_in_app_include(["mylib"])                       // a dependency that is your own code
@@ -213,7 +213,7 @@ Before an event leaves the machine, three shapes of credentials in the text of e
 To change or drop events yourself, set a `before_send` hook. It gets every error and message event of the client (captures, panics, failed jobs, log records) once, as the JSON object Cronitor receives, with its stack frames and after the filters above. It returns the event, changed or not, or `None` to drop it. It is not called for telemetry pings. The hook runs on the client's background thread. If it panics, the event is dropped and a warning is logged; the panic never reaches your application.
 
 ```rust
-use cronitor::{Client, Config};
+use monitorio::{Client, Config};
 use serde_json::Value;
 
 let client = Client::new(Config::from_env().with_before_send(|mut event, _hint| {
@@ -232,11 +232,11 @@ Enable the optional `anyhow` feature to capture `anyhow::Error` values directly 
 
 ```toml
 [dependencies]
-cronitor-sdk = { version = "3.1", features = ["anyhow"] }
+monitorio = { version = "1", features = ["anyhow"] }
 ```
 
 ```rust
-use cronitor::CaptureOptions;
+use monitorio::CaptureOptions;
 
 if let Err(err) = load_orders() {
     client.capture_anyhow(&err, CaptureOptions::new());
@@ -252,7 +252,7 @@ Attach ambient context to captured events with the process-wide scope or isolate
 Outside `with_scope` or `bind_scope`, `configure_scope` modifies the **process-wide** base scope shared by all threads. Use `configure_scope` at startup for process-wide defaults; for per-request or per-task data (such as users, transactions, or request IDs in a multi-threaded server), use `with_scope` (sync) or `bind_scope` (async).
 
 ```rust
-use cronitor::{add_breadcrumb, configure_scope, with_scope, Breadcrumb, CaptureOptions, Level, User};
+use monitorio::{add_breadcrumb, configure_scope, with_scope, Breadcrumb, CaptureOptions, Level, User};
 use serde_json::json;
 
 // Process-wide defaults (shared across all threads)
@@ -285,7 +285,7 @@ Every event includes default `contexts.os`, `contexts.device`, and `contexts.run
 For async tasks, bind a `Scope` to a future with `ScopeFutureExt::bind_scope`. The bound scope is active on the polling thread for each poll, restored afterwards (including on panic), and preserves mutations made by the task across polls:
 
 ```rust
-use cronitor::{add_breadcrumb, Breadcrumb, Scope, ScopeFutureExt, User};
+use monitorio::{add_breadcrumb, Breadcrumb, Scope, ScopeFutureExt, User};
 
 let mut scope = Scope::current();
 scope.set_user(Some(User::new().id("42")));
@@ -303,7 +303,7 @@ tokio::spawn(
 A scope does not follow work that leaves the current thread or future by itself. Code in `tokio::spawn` without `bind_scope`, `tokio::task::spawn_blocking`, actix-web's `web::block`, or a `std::thread` sees the **process-wide** scope, and what it sets there (a user, tags, breadcrumbs) appears on every later event of the process, including those of other requests. Carry the scope over:
 
 ```rust
-use cronitor::{with_scope, Scope};
+use monitorio::{with_scope, Scope};
 
 let scope = Scope::current();
 tokio::task::spawn_blocking(move || {
@@ -319,7 +319,7 @@ tokio::task::spawn_blocking(move || {
 Since 3.1.0, creating a client with `Client::new` (including `Client::from_env()` and `Client::default()`) installs a process-wide panic hook by default. Turn it off with `Config::with_panic_hook(false)` (below).
 
 ```rust
-let client = cronitor::Client::from_env();
+let client = monitorio::Client::from_env();
 ```
 
 When any thread panics (and the hook's client has an ingest key), the hook sends one `fatal` unhandled event (`mechanism.type = "panic"`) containing the panic message, stack frames starting at the panic site, and the active scope on the panicking thread (including scopes bound with `bind_scope`). The event is queued and sent by the background thread: the hook does not hold a thread that goes on after the panic, such as a worker of an async runtime or a thread whose panic is caught. It waits for the event, for up to 2 seconds, only where the process is about to end: on the main thread, and in a build with `panic = "abort"`. If your program ends for another reason soon after a panic on another thread, call `client.flush` first. An async runtime with the `current_thread` flavor runs its tasks on the main thread, so a panicking task there is waited for. The hook is chained before any previously installed panic hook, so the previous hook still runs for every panic, and creating multiple clients never adds extra hook layers.
@@ -327,7 +327,7 @@ When any thread panics (and the hook's client has an ingest key), the hook sends
 To opt out of automatic panic hook installation for a client, pass `with_panic_hook(false)`:
 
 ```rust
-use cronitor::{Client, Config};
+use monitorio::{Client, Config};
 
 let client = Client::new(Config::from_env().with_panic_hook(false));
 ```
@@ -348,11 +348,11 @@ Each framework and logging integration is behind an optional Cargo feature so un
 
 ##### `tracing`
 
-Enable the `tracing` feature to attach `cronitor::tracing::layer(client)` to a `tracing_subscriber::Registry`:
+Enable the `tracing` feature to attach `monitorio::tracing::layer(client)` to a `tracing_subscriber::Registry`:
 
 ```toml
 [dependencies]
-cronitor-sdk = { version = "3.1", features = ["tracing"] }
+monitorio = { version = "1", features = ["tracing"] }
 ```
 
 ```rust
@@ -360,12 +360,12 @@ use tracing_subscriber::filter::{LevelFilter, Targets};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
-let client = cronitor::Client::from_env();
+let client = monitorio::Client::from_env();
 tracing_subscriber::registry()
     // keep `ureq` at INFO or higher: see below
     .with(Targets::new().with_default(LevelFilter::DEBUG).with_target("ureq", LevelFilter::INFO))
     .with(tracing_subscriber::fmt::layer())
-    .with(cronitor::tracing::layer(client))
+    .with(monitorio::tracing::layer(client))
     .init();
 ```
 
@@ -376,30 +376,30 @@ By default, `ERROR` events become Cronitor events and `WARN`/`INFO` events becom
 With `send_default_pii` off (the default), e-mail, IPv4 and IPv6 addresses in the text of log records are replaced with `[Filtered]`: in breadcrumb messages, in the text fields of breadcrumbs, and in the message of an event made from a record (the `log` integration does the same). A breadcrumb field named like a credential (`api_token`, `password`, ...) is `[Filtered]`, and credentials in breadcrumb text are filtered with or without PII. Exception values and `extra` are not masked. Adjust thresholds with `.event_level(tracing_core::Level::WARN)` and `.breadcrumb_level(tracing_core::Level::DEBUG)`.
 
 - **Captured fields**: `logger` is set to the event target, the `message` field becomes `message.formatted`, other fields go into `extra` (preserving JSON numbers/booleans), and `extra["tracing.location"]` records `file:line`.
-- **Error fields**: When a field named `error` is recorded as `&dyn std::error::Error`, the event includes the full `source()` chain (oldest cause first, `mechanism = { type: "tracing", handled: true }`) and the caller's stack trace with `tracing`/`tracing-subscriber`/`cronitor` frames trimmed off the top, while keeping `message.formatted`.
-- **Duplicate suppression**: `ERROR` events from `tower_http::catch_panic`, `tower_http::trace::on_failure`, and `loco_rs::controller::middleware::catch_panic` are recorded as breadcrumbs instead of events, and so is Loco's `controller_error` line for `InternalServerError`, which Loco logs after it caught a panic (the panic hook already sends the panic; a handler that returns `Error::InternalServerError` itself is only a breadcrumb too). `tower_http::trace::on_failure` is a breadcrumb as well, and nothing else captures a 5xx response from `tower` or `axum`: capture the error in the handler with `capture_error` or log it with an `error` field. Events from the `cronitor` crate itself (`cronitor` / `cronitor::*`) and from its HTTP client (`ureq` / `ureq::*`), and logs emitted while the SDK sends a ping, an API request or an event, are ignored completely. Records that come through the `log` bridge (`tracing-log`, installed by `.init()`) are judged by their own target, which is also their `logger` and breadcrumb category.
+- **Error fields**: When a field named `error` is recorded as `&dyn std::error::Error`, the event includes the full `source()` chain (oldest cause first, `mechanism = { type: "tracing", handled: true }`) and the caller's stack trace with `tracing`/`tracing-subscriber`/`monitorio` frames trimmed off the top, while keeping `message.formatted`.
+- **Duplicate suppression**: `ERROR` events from `tower_http::catch_panic`, `tower_http::trace::on_failure`, and `loco_rs::controller::middleware::catch_panic` are recorded as breadcrumbs instead of events, and so is Loco's `controller_error` line for `InternalServerError`, which Loco logs after it caught a panic (the panic hook already sends the panic; a handler that returns `Error::InternalServerError` itself is only a breadcrumb too). `tower_http::trace::on_failure` is a breadcrumb as well, and nothing else captures a 5xx response from `tower` or `axum`: capture the error in the handler with `capture_error` or log it with an `error` field. Events from the `monitorio` crate itself (`monitorio` / `monitorio::*` (and `cronitor` / `cronitor::*`)) and from its HTTP client (`ureq` / `ureq::*`), and logs emitted while the SDK sends a ping, an API request or an event, are ignored completely. Records that come through the `log` bridge (`tracing-log`, installed by `.init()`) are judged by their own target, which is also their `logger` and breadcrumb category.
 
 ##### `log`
 
-Enable the `log` feature to wrap any `log::Log` implementation (such as `env_logger`) with `cronitor::log::Logger`:
+Enable the `log` feature to wrap any `log::Log` implementation (such as `env_logger`) with `monitorio::log::Logger`:
 
 ```toml
 [dependencies]
-cronitor-sdk = { version = "3.1", features = ["log"] }
+monitorio = { version = "1", features = ["log"] }
 ```
 
 ```rust
-let client = cronitor::Client::from_env();
+let client = monitorio::Client::from_env();
 // keep `ureq` at INFO or higher: its DEBUG lines hold the ping URL with the API key or ingest key
 let inner = env_logger::Builder::from_default_env()
     .filter_module("ureq", log::LevelFilter::Info)
     .build();
-cronitor::log::Logger::new(client, inner).install()?;
+monitorio::log::Logger::new(client, inner).install()?;
 ```
 
-If you use the `tracing` layer with `tracing_subscriber`'s `.init()`, `log` records already reach it through the `log` bridge: do not install `cronitor::log::Logger` as well, or each record is captured twice.
+If you use the `tracing` layer with `tracing_subscriber`'s `.init()`, `log` records already reach it through the `log` bridge: do not install `monitorio::log::Logger` as well, or each record is captured twice.
 
-`install()` sets the global logger and raises `log::max_level` to at least `Info`. Every record is forwarded to the inner logger. `ERROR` records become message events (`logger` = target, `extra["log.location"]` = `file:line`), `WARN` and `INFO` records become breadcrumbs on the active scope, and records from `cronitor` / `cronitor::*` and `ureq` / `ureq::*` (or emitted while the SDK sends a ping, an API request or an event) are only forwarded.
+`install()` sets the global logger and raises `log::max_level` to at least `Info`. Every record is forwarded to the inner logger. `ERROR` records become message events (`logger` = target, `extra["log.location"]` = `file:line`), `WARN` and `INFO` records become breadcrumbs on the active scope, and records from `monitorio` / `monitorio::*` (and `cronitor` / `cronitor::*`) and `ureq` / `ureq::*` (or emitted while the SDK sends a ping, an API request or an event) are only forwarded.
 
 ##### `tower` and `axum`
 
@@ -407,7 +407,7 @@ Enable `tower` for any `http::Request<B>` Tower service, or `axum` (which implie
 
 ```toml
 [dependencies]
-cronitor-sdk = { version = "3.1", features = ["axum"] }
+monitorio = { version = "1", features = ["axum"] }
 # for `CatchPanicLayer` in the example below
 tower-http = { version = "0.6", features = ["catch-panic"] }
 ```
@@ -416,18 +416,18 @@ tower-http = { version = "0.6", features = ["catch-panic"] }
 use axum::{routing::get, Router};
 use tower_http::catch_panic::CatchPanicLayer;
 
-let client = cronitor::Client::from_env();
+let client = monitorio::Client::from_env();
 
 let app = Router::new()
     .route("/orders/{id}", get(get_order))
     .layer(CatchPanicLayer::new())
     // added last, so it is the outermost layer
-    .layer(cronitor::tower::CronitorLayer::new(client.clone()));
+    .layer(monitorio::tower::CronitorLayer::new(client.clone()));
 ```
 
 Add `CronitorLayer` last, after `CatchPanicLayer`, `TraceLayer` and the other layers: in `axum` the layer added last runs first. A layer outside it runs outside the request's scope, so what it logs (such as `CatchPanicLayer`'s "Service panicked" line) goes to the process-wide scope and then into the events of every later request.
 
-For each request, `CronitorLayer` clones the current `Scope`, attaches the HTTP `request` interface (and sets `transaction` to `METHOD /route/{param}` when `axum`'s `MatchedPath` is present), and runs the inner service future with `bind_scope`. Captures, `tracing` events, `log` records, and panics inside the request future itself (across any Tokio worker thread) see that request's isolated scope, user, and breadcrumbs without leaking to other requests or the process scope. Tasks spawned inside a handler with `tokio::spawn` do **not** inherit the bound scope, and calling `configure_scope` in an unbound spawned task writes to the **process-wide** base scope; propagate the request scope explicitly with `tokio::spawn(fut.bind_scope(Scope::current()))` (using `cronitor::{Scope, ScopeFutureExt}`). Response bodies and request bodies are never read, and 5xx responses are not automatically captured (capture errors via `tracing`, `capture_error`, or the panic hook).
+For each request, `CronitorLayer` clones the current `Scope`, attaches the HTTP `request` interface (and sets `transaction` to `METHOD /route/{param}` when `axum`'s `MatchedPath` is present), and runs the inner service future with `bind_scope`. Captures, `tracing` events, `log` records, and panics inside the request future itself (across any Tokio worker thread) see that request's isolated scope, user, and breadcrumbs without leaking to other requests or the process scope. Tasks spawned inside a handler with `tokio::spawn` do **not** inherit the bound scope, and calling `configure_scope` in an unbound spawned task writes to the **process-wide** base scope; propagate the request scope explicitly with `tokio::spawn(fut.bind_scope(Scope::current()))` (using `monitorio::{Scope, ScopeFutureExt}`). Response bodies and request bodies are never read, and 5xx responses are not automatically captured (capture errors via `tracing`, `capture_error`, or the panic hook).
 
 **PII and scrubbing**: Sensitive headers (`Authorization`, `Proxy-Authorization`, headers ending in `-key` or `_key`, headers containing `authorization`, `authentication`, `token`, `secret`, `password`, `passwd`, `api-key`, `apikey`, `api_key`, `private_key`, `privatekey`, `access_key`, `accesskey`, `jwt`, `bearer`, `session`, `csrf`, `xsrf`, `signature`, `credential`, or the whole token `auth`) and sensitive query parameters (same substrings plus exact `pwd`, `key`, `sig`, `code`, and `otp`, matched after percent-decoding) are always replaced with `[Filtered]`, and so are headers, query parameters and cookies named `otp`, `pin` or `ssn` (as a word: `X-User-Pin`, not `X-Spinner`). With `send_default_pii` off, the value of every query parameter is `[Filtered]` and only the names are sent (`?email=[Filtered]&page=[Filtered]`). A header whose value is a URL (`Referer`, `Origin`, `Location`, ...) has its query filtered the same way and its user info replaced with `[Filtered]`. Header, cookie and query values are cut to 4000 characters. Request `url` never includes the query string. By default (`Config::send_default_pii() == false`), `Cookie`, `Set-Cookie`, `Forwarded`, `X-Envoy-External-Address`, and client-IP/forwarding headers (`X-Forwarded-For`, `X-Real-IP`, `CF-Connecting-IP`, `True-Client-IP`, `X-Client-IP`, `X-Cluster-Client-IP`, `Fastly-Client-IP`, `X-Original-Forwarded-For`, or any header containing `client-ip`/`forwarded-for` or ending in `-ip`) are dropped and client IPs are omitted. Opt in with `Config::from_env().with_send_default_pii(true)` to keep those headers, send parsed `request.cookies` (with sensitive cookie values `[Filtered]`), send `request.env.REMOTE_ADDR`, and populate `user.ip_address` on the event when a user is set on the scope without an explicit IP.
 
@@ -437,7 +437,7 @@ Loco builds on `axum` and `tracing`, so enable `axum` and `tracing` together:
 
 ```toml
 [dependencies]
-cronitor-sdk = { version = "3.1", features = ["axum", "tracing"] }
+monitorio = { version = "1", features = ["axum", "tracing"] }
 ```
 
 For loco-rs 0.16 to 1.4. The example uses `tracing-subscriber` with its `env-filter` and `fmt` features.
@@ -446,7 +446,7 @@ For loco-rs 0.16 to 1.4. The example uses `tracing-subscriber` with its `env-fil
 
 ```rust
 use std::sync::OnceLock;
-use cronitor::Client;
+use monitorio::Client;
 
 pub static CRONITOR: OnceLock<Client> = OnceLock::new();
 ```
@@ -454,7 +454,7 @@ pub static CRONITOR: OnceLock<Client> = OnceLock::new();
 2. In `src/bin/main.rs`, build the `Client` (this installs the panic hook) before calling `loco_rs::cli::main`. Replace `my_app` with the name of your crate:
 
 ```rust
-use cronitor::Client;
+use monitorio::Client;
 use my_app::app::{App, CRONITOR};
 use migration::Migrator;
 
@@ -486,19 +486,19 @@ impl Hooks for App {
         tracing_subscriber::registry()
             .with(filter)
             .with(tracing_subscriber::fmt::layer())
-            .with(cronitor::tracing::layer(client))
+            .with(monitorio::tracing::layer(client))
             .init();
         Ok(true)
     }
 
     async fn after_routes(router: axum::Router, _ctx: &AppContext) -> loco_rs::Result<axum::Router> {
         let client = CRONITOR.get().cloned().unwrap_or_else(Client::from_env);
-        Ok(router.layer(cronitor::tower::CronitorLayer::new(client)))
+        Ok(router.layer(monitorio::tower::CronitorLayer::new(client)))
     }
 }
 ```
 
-Loco logs unhandled controller errors with `tracing::error!(error.msg = %err, error.details = ?err, "controller_error")`. When a `tracing` event has no `error` error-field but carries a string `error.msg` field, `cronitor::tracing` automatically converts it into an exception with `type` = the event message (`"controller_error"`), `value` = `error.msg`, `module` = event target, and `error.details` in `extra`, so distinct controller errors group separately instead of collapsing into one `"controller_error"` message. As with `tower`/`axum`, tasks spawned with `tokio::spawn` inside a controller have no bound scope (calling `configure_scope` there mutates the process-wide scope); wrap spawned futures with `tokio::spawn(fut.bind_scope(Scope::current()))`.
+Loco logs unhandled controller errors with `tracing::error!(error.msg = %err, error.details = ?err, "controller_error")`. When a `tracing` event has no `error` error-field but carries a string `error.msg` field, `monitorio::tracing` automatically converts it into an exception with `type` = the event message (`"controller_error"`), `value` = `error.msg`, `module` = event target, and `error.details` in `extra`, so distinct controller errors group separately instead of collapsing into one `"controller_error"` message. As with `tower`/`axum`, tasks spawned with `tokio::spawn` inside a controller have no bound scope (calling `configure_scope` there mutates the process-wide scope); wrap spawned futures with `tokio::spawn(fut.bind_scope(Scope::current()))`.
 
 ##### Laravel (`laravel-rust`)
 
@@ -506,21 +506,21 @@ Laravel Rust (`laravel/rust`, framework crate `laravel-rust`) builds on `axum` a
 
 ```toml
 [dependencies]
-cronitor-sdk = { version = "3.1", features = ["axum", "tracing"] }
+monitorio = { version = "1", features = ["axum", "tracing"] }
 ```
 
 Use Laravel's error reporter (`errors.report_all`) rather than the `tracing` layer. Laravel logs each server failure at the `error` level on target `laravel::errors` with the message, `type`, `location` and `causes` as plain fields and no `error` field, so a `tracing` layer only produces a message event. The reporter receives the `laravel::Error` itself, with its cause chain:
 
 ```rust
 // src/app.rs
-use cronitor::Client;
+use monitorio::Client;
 use laravel::http::layer;
 use laravel::prelude::*;
 
 pub fn configure() -> laravel::foundation::ApplicationBuilder {
     let client = Client::from_env();
 
-    let web_layer = layer(cronitor::tower::CronitorLayer::new(client.clone()));
+    let web_layer = layer(monitorio::tower::CronitorLayer::new(client.clone()));
     let api_layer = web_layer.clone();
     let reporter = client.clone();
     Application::configure()
@@ -536,7 +536,7 @@ pub fn configure() -> laravel::foundation::ApplicationBuilder {
         .with_errors(move |errors, _| {
             errors.report_all(move |error| {
                 if let Some(root) = error.chain().next() {
-                    reporter.capture_error(root, cronitor::CaptureOptions::new());
+                    reporter.capture_error(root, monitorio::CaptureOptions::new());
                 }
             });
         })
@@ -553,23 +553,23 @@ Laravel catches handler panics itself and turns them into a `laravel::errors::pa
 
 ##### `actix-web`
 
-Enable the `actix` feature (latest `actix-web 4.x` requires Rust 1.89; `4.12.1` builds on Rust 1.75) and register `cronitor::actix::Cronitor` with `App::wrap`:
+Enable the `actix` feature (latest `actix-web 4.x` requires Rust 1.89; `4.12.1` builds on Rust 1.75) and register `monitorio::actix::Cronitor` with `App::wrap`:
 
 ```toml
 [dependencies]
-cronitor-sdk = { version = "3.1", features = ["actix"] }
+monitorio = { version = "1", features = ["actix"] }
 ```
 
 ```rust
 use actix_web::{web, App, HttpServer};
 
-let client = cronitor::Client::from_env();
+let client = monitorio::Client::from_env();
 client.install_panic_hook();
 
 HttpServer::new(move || {
     App::new()
         .wrap(
-            cronitor::actix::Cronitor::new(client.clone())
+            monitorio::actix::Cronitor::new(client.clone())
                 .with_error_type::<AppError>(), // optional: walk custom ResponseError::source() chains
         )
         .route("/orders/{id}", web::get().to(get_order))
@@ -588,7 +588,7 @@ When a job returns an `Err`, the `fail` ping is sent first and an unhandled `err
 Job auto-capture is on by default. Turn it off for the client or for one job (combine with `Config::with_panic_hook(false)` if you also want to disable global panic capture):
 
 ```rust
-use cronitor::{Client, Config, JobOptions};
+use monitorio::{Client, Config, JobOptions};
 
 let client = Client::new(Config::from_env().with_capture_exceptions(false));
 client.job_with(JobOptions::new("import-orders").capture_exceptions(false), || import_orders());
@@ -607,7 +607,7 @@ The process-wide panic hook is chained before any previously installed hook so t
 Use the REST API key (`Config::with_api_key`):
 
 ```rust
-use cronitor::{Client, Config, ErrorAppListOptions, ErrorEventsOptions, ErrorGroupListOptions};
+use monitorio::{Client, Config, ErrorAppListOptions, ErrorEventsOptions, ErrorGroupListOptions};
 use serde_json::json;
 
 let client = Client::new(Config::from_env().with_api_key("apiKey123"));
@@ -643,12 +643,12 @@ You can configure all of your monitors using a single YAML file. This can be ver
 a deployment or build process. For details on all of the attributes that can be set, see the [Monitor API](https://cronitor.io/docs/monitor-api) documentation.
 
 ```rust
-use cronitor::{Client, Config};
+use monitorio::{Client, Config};
 
 // your api keys can found here - https://cronitor.io/settings/api
 let client = Client::new(Config::new().with_api_key("apiKey123"));
 
-client.read_config("./cronitor.yaml")?; // parse the yaml file of monitors
+client.read_config("./monitorio.yaml")?; // parse the yaml file of monitors
 
 client.validate_config()?; // send monitors to Cronitor for configuration validation
 
@@ -657,17 +657,17 @@ client.apply_config()?; // sync the monitors from the config file to Cronitor
 client.generate_config()?; // generate a new config file from the Cronitor API
 ```
 
-The timeout value for validate_config, apply_config and generate_config is 10 seconds by default. The value can be rewritten by setting the environment variable `CRONITOR_TIMEOUT`. It can also be rewritten with `Config::with_timeout`.
+The timeout value for validate_config, apply_config and generate_config is 10 seconds by default. The value can be rewritten by setting the environment variable `MONITORIO_TIMEOUT` (or `CRONITOR_TIMEOUT`). It can also be rewritten with `Config::with_timeout`.
 
 ```rust
 use std::time::Duration;
-use cronitor::{Client, Config};
+use monitorio::{Client, Config};
 
 let client = Client::new(Config::from_env().with_timeout(Duration::from_secs(30)));
 client.apply_config()?;
 ```
 
-The `cronitor.yaml` file includes four top level keys `jobs`, `checks`, `heartbeats` and `errors`. You can configure monitors under each key by defining [monitors](https://cronitor.io/docs/monitor-api#attributes).
+The `monitorio.yaml` (or legacy `cronitor.yaml`) file includes four top level keys `jobs`, `checks`, `heartbeats` and `errors`. You can configure monitors under each key by defining [monitors](https://cronitor.io/docs/monitor-api#attributes).
 
 ```yaml
 jobs:
@@ -730,7 +730,7 @@ If you are working with large YAML files (300+ monitors), you may hit timeouts w
 You can also create and update monitors by calling `Client::put`. Monitors can be `serde_json::Value`s built with `json!` or any of your own `serde::Serialize` types. For details on all of the attributes that can be set see the Monitor API [documentation](https://cronitor.io/docs/monitor-api#attributes).
 
 ```rust
-use cronitor::{Client, Config, PutOptions};
+use monitorio::{Client, Config, PutOptions};
 use serde_json::json;
 
 let client = Client::new(Config::new().with_api_key("apiKey123"));
@@ -767,7 +767,7 @@ Pass `PutOptions::new().rollback(true)` to validate the monitors without saving 
 You can fetch multiple monitors using `Client::list` with optional filtering and pagination:
 
 ```rust
-use cronitor::{Client, ListOptions};
+use monitorio::{Client, ListOptions};
 
 let client = Client::from_env();
 
@@ -793,7 +793,7 @@ let monitors = client.list(ListOptions::new().search("backup"))?;
 Monitors returned by `list` and `put` carry their data; use `fetch` to load a single monitor. Typed accessors cover the common fields and `get` walks nested values by dotted path:
 
 ```rust
-use cronitor::Client;
+use monitorio::Client;
 
 let client = Client::from_env();
 
@@ -822,7 +822,7 @@ let raw = data.into_value();
 ### Pausing, Reseting, and Deleting
 
 ```rust
-use cronitor::Client;
+use monitorio::Client;
 
 let client = Client::from_env();
 let monitor = client.monitor("heartbeat-monitor");
@@ -835,10 +835,10 @@ monitor.delete()?; // destroy the monitor
 
 ## Package Configuration
 
-The client needs to be configured with your account's `API key`, which is available on the [account settings](https://cronitor.io/settings) page. You can also optionally specify an `api_version` and an `environment`. If not provided, your account default is used. These can also be supplied using the environment variables `CRONITOR_API_KEY`, `CRONITOR_API_VERSION`, `CRONITOR_ENVIRONMENT`.
+The client needs to be configured with your account's `API key`, which is available on the [account settings](https://cronitor.io/settings) page. You can also optionally specify an `api_version` and an `environment`. If not provided, your account default is used. These can also be supplied using the environment variables `MONITORIO_API_KEY`, `MONITORIO_API_VERSION`, `MONITORIO_ENVIRONMENT` (each falling back to the corresponding `CRONITOR_*` variable).
 
 ```rust
-use cronitor::{Client, Config};
+use monitorio::{Client, Config};
 
 // your api keys can found here - https://cronitor.io/settings
 let config = Config::from_env()
@@ -848,17 +848,17 @@ let config = Config::from_env()
 let client = Client::new(config);
 ```
 
-| Setting        | Environment variable   | Default                     |
-|----------------|------------------------|-----------------------------|
-| `api_key`      | `CRONITOR_API_KEY`     | none                        |
-| `api_version`  | `CRONITOR_API_VERSION` | account default             |
-| `environment`  | `CRONITOR_ENVIRONMENT` | none                        |
-| `timeout`      | `CRONITOR_TIMEOUT`     | 10 seconds (Monitor API)    |
-| `config_path`  | `CRONITOR_CONFIG`      | `./cronitor.yaml`           |
-| `ingest_key`   | `CRONITOR_INGEST_KEY`  | none (error capture is off) |
-| `ingest_url`   | `CRONITOR_INGEST_URL`  | `https://ingest.monitor.io` |
-| `ingest_timeout` | `CRONITOR_INGEST_TIMEOUT` | 5 seconds (each ping and error event) |
-| `release`      | `CRONITOR_RELEASE`     | none                        |
+| Setting        | Environment variable (`CRONITOR_*` fallback) | Default                     |
+|----------------|----------------------------------------------|-----------------------------|
+| `api_key`      | `MONITORIO_API_KEY` / `CRONITOR_API_KEY`     | none                        |
+| `api_version`  | `MONITORIO_API_VERSION` / `CRONITOR_API_VERSION` | account default             |
+| `environment`  | `MONITORIO_ENVIRONMENT` / `CRONITOR_ENVIRONMENT` | none                        |
+| `timeout`      | `MONITORIO_TIMEOUT` / `CRONITOR_TIMEOUT`     | 10 seconds (Monitor API)    |
+| `config_path`  | `MONITORIO_CONFIG` / `CRONITOR_CONFIG`       | `./monitorio.yaml` (fallback `./cronitor.yaml`) |
+| `ingest_key`   | `MONITORIO_INGEST_KEY` / `CRONITOR_INGEST_KEY` | none (error capture is off) |
+| `ingest_url`   | `MONITORIO_INGEST_URL` / `CRONITOR_INGEST_URL` | `https://ingest.monitor.io` |
+| `ingest_timeout` | `MONITORIO_INGEST_TIMEOUT` / `CRONITOR_INGEST_TIMEOUT` | 5 seconds (each ping and error event) |
+| `release`      | `MONITORIO_RELEASE` / `CRONITOR_RELEASE`     | none                        |
 | `capture_exceptions` | none             | `true`                      |
 | `panic_hook`   | none                   | `true`                      |
 | `send_default_pii`   | none             | `false`                     |
@@ -872,7 +872,7 @@ The ingest key is the bare key of an Error App, not a URL or a DSN. Pings are se
 The Monitor API base URL defaults to `https://monitor.io/api/monitors`; calls to the REST API go to that one host and are not sent to another when it does not answer. It can be overridden, for example to point unit tests at a local HTTP server. Error App and error group calls go to the sibling paths `error-apps` and `errors`:
 
 ```rust
-use cronitor::{Client, Config};
+use monitorio::{Client, Config};
 
 let client = Client::new(
     Config::new()
@@ -888,7 +888,7 @@ The SDK prints no key: `{:?}` of `Config`, `Client` and `Monitor` shows `"[redac
 
 ### Errors
 
-All fallible calls return `cronitor::Result<T>` with the `cronitor::Error` enum:
+All fallible calls return `monitorio::Result<T>` with the `monitorio::Error` enum:
 
 - `MonitorNotFound` - the monitor does not exist (HTTP 404)
 - `ErrorAppNotFound`, `ErrorGroupNotFound` - the Error App, error group or error event does not exist (HTTP 404)
@@ -937,7 +937,7 @@ Make sure the tests pass:
 
 **Optional:** Run integration tests against the real Cronitor API:
 
-    export CRONITOR_TEST_API_KEY=your_api_key_here
+    export MONITORIO_TEST_API_KEY=your_api_key_here
     cargo test --test integration -- --ignored --nocapture
 
 Make your change. Add tests for your change. Make the tests, formatting and lints pass:
