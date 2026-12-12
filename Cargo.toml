@@ -1,6 +1,6 @@
 [package]
 name = "cronitor-sdk"
-version = "3.1.0"
+version = "3.2.0"
 edition = "2021"
 rust-version = "1.75"
 description = "Official Rust SDK for Cronitor: job monitoring, error tracking, telemetry pings and monitor configuration"
