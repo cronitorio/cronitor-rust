@@ -157,7 +157,30 @@ fn ping_uses_per_monitor_overrides() {
 }
 
 #[test]
-fn ping_without_api_key_is_a_logged_noop() {
+fn ping_uses_the_ingest_key_only_without_an_api_key() {
+    let server = MockServer::start();
+    let with_ingest_key = server.mock(|when, then| {
+        when.method(GET).path(format!("/p/Ingest-Key/{FAKE_KEY}"));
+        then.status(200);
+    });
+    let with_api_key = server.mock(|when, then| {
+        when.method(GET)
+            .path(format!("/p/{FAKE_API_KEY}/{FAKE_KEY}"));
+        then.status(200);
+    });
+    let config = Config::new().with_ingest_key(" Ingest-Key ");
+
+    let client = client_for(&server, config.clone());
+    client.monitor(FAKE_KEY).ping(PingOptions::new()).unwrap();
+    assert_eq!((with_ingest_key.hits(), with_api_key.hits()), (1, 0));
+
+    let client = client_for(&server, config.with_api_key(FAKE_API_KEY));
+    client.monitor(FAKE_KEY).ping(PingOptions::new()).unwrap();
+    assert_eq!((with_ingest_key.hits(), with_api_key.hits()), (1, 1));
+}
+
+#[test]
+fn ping_without_a_key_is_a_logged_noop() {
     let server = MockServer::start();
     let mock = server.mock(|when, then| {
         when.any_request();
@@ -167,8 +190,8 @@ fn ping_without_api_key_is_a_logged_noop() {
     let result = client
         .monitor(FAKE_KEY)
         .ping(PingOptions::new().state(State::Run));
-    assert!(result.is_ok(), "missing api key must not be an error");
-    assert_eq!(mock.hits(), 0, "no request may be sent without an api key");
+    assert!(result.is_ok(), "a missing key must not be an error");
+    assert_eq!(mock.hits(), 0, "no request may be sent without a key");
 }
 
 #[test]

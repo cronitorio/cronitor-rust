@@ -4,25 +4,30 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+use crate::hosts::{ingest_hosts, Fallback};
 use crate::http::{basic_auth, DEFAULT_RETRY_BACKOFF};
 use crate::ingest::Transport;
 use crate::{Config, Monitor};
 
-/// Default base URL for telemetry pings; the API key and monitor key are appended.
-/// Pings are sent under [`Config::ingest_url`], whose default gives this value.
-pub const DEFAULT_PING_BASE_URL: &str = "https://cronitor.link/p";
+/// Default base URL for telemetry pings; the API key or ingest key and the
+/// monitor key are appended. Pings are sent under [`Config::ingest_url`],
+/// whose default gives this value.
+pub const DEFAULT_PING_BASE_URL: &str = "https://ingest.monitor.io/p";
 
 /// Default base URL for the Monitor API.
-pub const DEFAULT_MONITOR_API_URL: &str = "https://cronitor.io/api/monitors";
+pub const DEFAULT_MONITOR_API_URL: &str = "https://monitor.io/api/monitors";
 
 /// Entry point to the SDK: holds the [`Config`] and the API base URLs.
 ///
 /// A `Client` is cheap to clone; clones share the same HTTP connection pool,
-/// queue of monitor attributes, config path and queue of captured events.
+/// queue of monitor attributes, config path, queue of captured events and
+/// ingest host that last answered.
 #[derive(Debug, Clone)]
 pub struct Client {
     pub(crate) config: Config,
     pub(crate) monitor_api_url: String,
+    pub(crate) ping_hosts: Vec<String>,
+    pub(crate) fallback: Arc<Fallback>,
     pub(crate) retry_backoff: Duration,
     pub(crate) agent: ureq::Agent,
     pub(crate) transport: Arc<Transport>,
@@ -54,9 +59,12 @@ impl Client {
     /// Never blocks on the network and never panics.
     pub fn new(config: Config) -> Self {
         let config_path = config.config_path().map(PathBuf::from);
-        let transport = Arc::new(Transport::new(&config));
+        let fallback = Arc::new(Fallback::default());
+        let transport = Arc::new(Transport::new(&config, fallback.clone()));
         let install_hook = config.panic_hook();
         let client = Self {
+            ping_hosts: ingest_hosts(config.ingest_url()),
+            fallback,
             config,
             monitor_api_url: DEFAULT_MONITOR_API_URL.to_string(),
             retry_backoff: DEFAULT_RETRY_BACKOFF,
@@ -78,7 +86,7 @@ impl Client {
         Self::new(Config::from_env())
     }
 
-    /// Override the Monitor API base URL (default `https://cronitor.io/api/monitors`).
+    /// Override the Monitor API base URL (default `https://monitor.io/api/monitors`).
     /// Error App and error group calls go to the sibling paths `error-apps`
     /// and `errors` of this URL.
     pub fn with_monitor_api_url(mut self, url: impl Into<String>) -> Self {
@@ -99,7 +107,8 @@ impl Client {
     }
 
     /// The base URL used for telemetry pings: `{ingest_url}/p`. Set the
-    /// host with [`Config::with_ingest_url`].
+    /// host with [`Config::with_ingest_url`], which also lists the hosts a
+    /// ping goes to when this one does not answer.
     pub fn ping_base_url(&self) -> String {
         format!("{}/p", self.config.ingest_url())
     }

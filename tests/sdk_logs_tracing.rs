@@ -22,15 +22,14 @@ fn bridge() {
     let _ = tracing_log::LogTracer::init();
 }
 
-fn client_for(server: &MockServer, ingest_key: &str, api_key: Option<&str>) -> Client {
-    let mut config = Config::new()
-        .with_ingest_key(ingest_key)
-        .with_ingest_url(server.base_url())
-        .with_panic_hook(false);
-    if let Some(api_key) = api_key {
-        config = config.with_api_key(api_key);
-    }
-    Client::new(config)
+fn client_for(server: &MockServer, ingest_key: &str) -> Client {
+    Client::new(
+        Config::new()
+            .with_api_key(API_KEY)
+            .with_ingest_key(ingest_key)
+            .with_ingest_url(server.base_url())
+            .with_panic_hook(false),
+    )
 }
 
 fn with_layer<R>(client: &Client, f: impl FnOnce() -> R) -> R {
@@ -53,7 +52,7 @@ fn http_client_debug_lines_of_a_ping_never_become_breadcrumbs() {
         then.status(200);
     });
     common::collect_envelopes(&server, "/e", 200);
-    let client = client_for(&server, ingest_key, Some(API_KEY));
+    let client = client_for(&server, ingest_key);
 
     cronitor::with_scope(cronitor::Scope::clear, || {
         with_layer(&client, || {
@@ -86,15 +85,15 @@ fn the_sdks_own_error_lines_never_become_events() {
         then.status(404).body("no such monitor");
     });
     common::collect_envelopes(&server, "/e", 200);
-    let client = client_for(&server, ingest_key, Some(API_KEY));
-    let no_key = client_for(&server, ingest_key, None);
+    let client = client_for(&server, ingest_key);
+    let no_key = Client::new(Config::new().with_panic_hook(false));
 
     cronitor::with_scope(cronitor::Scope::clear, || {
         with_layer(&client, || {
             // the run and complete pings fail, and the job logs it
             let done: Result<(), String> = client.job("nightly-import", || Ok(()));
             done.unwrap();
-            // without an API key every ping logs an error
+            // without a key every ping logs an error
             no_key
                 .monitor("heartbeat")
                 .ping(cronitor::PingOptions::new())

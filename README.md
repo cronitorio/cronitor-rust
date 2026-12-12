@@ -127,24 +127,28 @@ monitor.ping(
 
 `.metric(name, value)` accepts any metric name and value.
 
-If no API key is configured, `ping` logs an error (through the [`log`](https://docs.rs/log) facade) and returns `Ok(())` without sending anything, so a missing key never breaks your job.
+A ping is sent with the API key, or without one with the ingest key (see [Error Tracking](#error-tracking)). If neither is configured, `ping` logs an error (through the [`log`](https://docs.rs/log) facade) and returns `Ok(())` without sending anything, so a missing key never breaks your job.
 
 ## Error Tracking
 
 Cronitor captures errors and messages natively, with no extra dependency. Events are sent from a background thread, so your application is never slowed down or interrupted by the network: each request times out after the ingest timeout (default 5 seconds), and no capture call ever panics or returns an error. A send that fails is logged as a warning once; later failures are not logged until a send succeeds.
 
-Set the ingest key of an Error App created in the Cronitor dashboard or with `Client::create_error_app`. The ingest URL is optional and defaults to `https://cronitor.link`. It is the host for both telemetry pings and error events, so setting it once moves both. EU accounts set it to `https://eu.cronitor.link`:
+Set the ingest key of an Error App created in the Cronitor dashboard or with `Client::create_error_app`. The ingest URL is optional and defaults to `https://ingest.monitor.io`. It is the host for both telemetry pings and error events, so setting it once moves both. EU accounts set it to `https://eu.ingest.monitor.io` (`https://eu.cronitor.link` still works and is treated the same):
 
 ```rust
 use cronitor::{Client, Config};
 
 let config = Config::from_env()
     .with_ingest_key("<ingest_key>")                  // or CRONITOR_INGEST_KEY
-    // .with_ingest_url("https://eu.cronitor.link")   // EU accounts only, or CRONITOR_INGEST_URL
+    // .with_ingest_url("https://eu.ingest.monitor.io") // EU accounts only, or CRONITOR_INGEST_URL
     .with_environment("production")                    // optional, or CRONITOR_ENVIRONMENT
     .with_release("2.4.1");                            // optional, or CRONITOR_RELEASE
 let client = Client::new(config);
 ```
+
+An ingest key alone sends both error events and job pings: `Client::job` and `Monitor::ping` use it when no API key is set. Syncing monitors (`sync_monitors`, `put`, the YAML configuration) and every other call to the REST API need an API key.
+
+When a host does not answer (a DNS, connection or TLS failure, or a timeout), the request goes to the next host at once: `ingest.monitor.io`, then `cronitor.link`, then `monitor.io`; for EU accounts `eu.ingest.monitor.io`, then `eu.cronitor.link`. A response of any status ends that. A host that answered after an earlier one did not is tried first for the next 5 minutes. Any other ingest URL, such as a proxy, is the only host that is tried.
 
 #### Capturing errors and messages
 
@@ -365,7 +369,7 @@ tracing_subscriber::registry()
     .init();
 ```
 
-Keep the `ureq` target at `INFO` or higher in every logger: `ureq`, the SDK's HTTP client, logs each request at `DEBUG` with its URL, and a ping URL holds your API key. The Cronitor layer ignores those records, but your other layers (here `fmt`) would print them.
+Keep the `ureq` target at `INFO` or higher in every logger: `ureq`, the SDK's HTTP client, logs each request at `DEBUG` with its URL, and a ping URL holds your API key or ingest key. The Cronitor layer ignores those records, but your other layers (here `fmt`) would print them.
 
 By default, `ERROR` events become Cronitor events and `WARN`/`INFO` events become breadcrumbs on the active scope.
 
@@ -386,7 +390,7 @@ cronitor-sdk = { version = "3.1", features = ["log"] }
 
 ```rust
 let client = cronitor::Client::from_env();
-// keep `ureq` at INFO or higher: its DEBUG lines hold the ping URL with the API key
+// keep `ureq` at INFO or higher: its DEBUG lines hold the ping URL with the API key or ingest key
 let inner = env_logger::Builder::from_default_env()
     .filter_module("ureq", log::LevelFilter::Info)
     .build();
@@ -466,7 +470,7 @@ async fn main() -> loco_rs::Result<()> {
 }
 ```
 
-3. In your `Hooks` implementation in `src/app.rs`, attach `CronitorLayer` in `after_routes` (so it sees `MatchedPath` and sits inside Loco's `catch_panic` middleware) and install the `tracing` layer in `init_logger` returning `Ok(true)`. Keep `ureq` at `INFO` or higher: its `DEBUG` lines hold the ping URL with your API key.
+3. In your `Hooks` implementation in `src/app.rs`, attach `CronitorLayer` in `after_routes` (so it sees `MatchedPath` and sits inside Loco's `catch_panic` middleware) and install the `tracing` layer in `init_logger` returning `Ok(true)`. Keep `ureq` at `INFO` or higher: its `DEBUG` lines hold the ping URL with your API key or ingest key.
 
 ```rust
 use tracing_subscriber::layer::SubscriberExt;
@@ -852,7 +856,7 @@ let client = Client::new(config);
 | `timeout`      | `CRONITOR_TIMEOUT`     | 10 seconds (Monitor API)    |
 | `config_path`  | `CRONITOR_CONFIG`      | `./cronitor.yaml`           |
 | `ingest_key`   | `CRONITOR_INGEST_KEY`  | none (error capture is off) |
-| `ingest_url`   | `CRONITOR_INGEST_URL`  | `https://cronitor.link`     |
+| `ingest_url`   | `CRONITOR_INGEST_URL`  | `https://ingest.monitor.io` |
 | `ingest_timeout` | `CRONITOR_INGEST_TIMEOUT` | 5 seconds (each ping and error event) |
 | `release`      | `CRONITOR_RELEASE`     | none                        |
 | `capture_exceptions` | none             | `true`                      |
@@ -861,11 +865,11 @@ let client = Client::new(config);
 | `in_app_include` | none                 | empty                       |
 | `in_app_exclude` | none                 | empty                       |
 
-The ingest key is the bare key of an Error App, not a URL or a DSN. The ingest URL is the host for telemetry pings (sent to `{ingest_url}/p`) and error events (sent to `{ingest_url}/e`). A value without a scheme gets `https://`, and a path prefix is kept. An ingest timeout that is not a positive number of seconds gives the default.
+The ingest key is the bare key of an Error App, not a URL or a DSN. Pings are sent with the API key when one is set, and with the ingest key otherwise. The ingest URL is the host for telemetry pings (sent to `{ingest_url}/p`) and error events (sent to `{ingest_url}/e`); when it is one of Cronitor's hosts and does not answer, the request goes to [the next one](#error-tracking). A value without a scheme gets `https://`, and a path prefix is kept. An ingest timeout that is not a positive number of seconds gives the default.
 
 `Client::from_env()` (or `Client::default()`) reads all of them; `Config::new()` starts empty and ignores the environment. Every setting can be read back with the getters on `Config` (`client.config().api_key()` etc.).
 
-The Monitor API base URL can be overridden, for example to point unit tests at a local HTTP server. Error App and error group calls go to the sibling paths `error-apps` and `errors`:
+The Monitor API base URL defaults to `https://monitor.io/api/monitors`; calls to the REST API go to that one host and are not sent to another when it does not answer. It can be overridden, for example to point unit tests at a local HTTP server. Error App and error group calls go to the sibling paths `error-apps` and `errors`:
 
 ```rust
 use cronitor::{Client, Config};
@@ -878,9 +882,9 @@ let client = Client::new(
 .with_monitor_api_url("http://127.0.0.1:8080/api/monitors");
 ```
 
-Requests are retried up to three times with exponential backoff on connection errors and `5xx` responses. Per-monitor overrides for the API key, API version and environment are available through `Monitor::with_api_key`, `Monitor::with_api_version` and `Monitor::with_env`.
+Requests are retried up to three times with exponential backoff on connection errors and `5xx` responses. A ping to Cronitor's own hosts is the exception for connection errors: each host gets it once, and it fails when none of them answers. Per-monitor overrides for the API key, API version and environment are available through `Monitor::with_api_key`, `Monitor::with_api_version` and `Monitor::with_env`.
 
-The SDK prints no key: `{:?}` of `Config`, `Client` and `Monitor` shows `"[redacted]"`, and errors name the host only. Its HTTP client, `ureq`, logs every request at the `DEBUG` level of the `log` facade. The ingest key goes in the `Authorization` header, which `ureq` hides in those lines, but the ping URL holds the API key and `ureq` prints it. Keep the `ureq` target at `INFO` or higher in your logger, for example `RUST_LOG=debug,ureq=info` with `env_logger`.
+The SDK prints no key: `{:?}` of `Config`, `Client` and `Monitor` shows `"[redacted]"`, and errors name the host only. Its HTTP client, `ureq`, logs every request at the `DEBUG` level of the `log` facade. For error events the ingest key goes in the `Authorization` header, which `ureq` hides in those lines, but the ping URL holds the API key (or, without one, the ingest key) and `ureq` prints it. Keep the `ureq` target at `INFO` or higher in your logger, for example `RUST_LOG=debug,ureq=info` with `env_logger`.
 
 ### Errors
 
@@ -898,7 +902,7 @@ All fallible calls return `cronitor::Result<T>` with the `cronitor::Error` enum:
 
 Version 3.0 adds error tracking and changes these existing behaviors:
 
-- **`Client::with_ping_base_url` is removed.** Telemetry pings go to `{ingest_url}/p`, and the ingest URL (`Config::with_ingest_url`, `CRONITOR_INGEST_URL`) defaults to `https://cronitor.link`. It is the host for both pings and error events. If you set a custom ping URL, set the ingest URL to its host instead: `Config::from_env().with_ingest_url("https://cronitor.example.com")` for a ping URL of `https://cronitor.example.com/p`. EU accounts use `Config::from_env().with_ingest_url("https://eu.cronitor.link")`.
+- **`Client::with_ping_base_url` is removed.** Telemetry pings go to `{ingest_url}/p`, and the ingest URL (`Config::with_ingest_url`, `CRONITOR_INGEST_URL`) defaults to `https://ingest.monitor.io`. It is the host for both pings and error events. If you set a custom ping URL, set the ingest URL to its host instead: `Config::from_env().with_ingest_url("https://cronitor.example.com")` for a ping URL of `https://cronitor.example.com/p`. EU accounts use `Config::from_env().with_ingest_url("https://eu.ingest.monitor.io")`.
 - **`Client::ping_base_url` returns a `String`.** It returns `{ingest_url}/p`. Code that kept it as a `&str` borrows the `String` instead.
 - **`ConfigSummary` has an `errors` field.** It counts the monitors under the `errors:` key of `cronitor.yaml` and is part of `total()` and of the `Display` text, so the `validate_config` and `apply_config` log line reads `6 monitors (3 jobs, 1 checks, 1 heartbeats, 1 errors) validated.` A `ConfigSummary` built with a struct literal needs `errors` or `..Default::default()`.
 - **Log lines about failed pings leave out the request URL**, which holds the API key. They name the monitor, the ping state and the reason.

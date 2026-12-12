@@ -1,7 +1,8 @@
 //! Envelope encoding and background transport for error and message events.
 //!
 //! Events use the Sentry envelope format and are posted to `/e` under
-//! [`crate::Config::ingest_url`], authenticated with the ingest key. One
+//! [`crate::Config::ingest_url`] or, when that host does not answer, the
+//! next host of its region, authenticated with the ingest key. One
 //! worker thread per client sends them from a bounded queue, so callers never
 //! wait for the network and never see a transport error.
 
@@ -18,6 +19,7 @@ use flate2::Compression;
 use serde_json::{json, Map, Value};
 
 use crate::before_send::{BeforeSend, EventHint, EventKind};
+use crate::hosts::{ingest_hosts, Fallback};
 use crate::http::{describe_transport, USER_AGENT};
 use crate::stack::Recorded;
 use crate::util::{with_in_sdk, Secret};
@@ -66,7 +68,8 @@ fn json_size(value: &Value) -> usize {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Credentials {
     pub ingest_key: Secret,
-    pub url: String,
+    /// The base URLs that take envelopes at `/e`, in the order they are tried.
+    pub hosts: Vec<String>,
     /// Holds the ingest key too.
     pub dsn: Secret,
 }
@@ -101,7 +104,7 @@ impl Credentials {
         };
         Some(Self {
             ingest_key: Secret::new(key),
-            url: format!("{scheme}://{host}{prefix}/e"),
+            hosts: ingest_hosts(&format!("{scheme}://{host}{prefix}")),
             dsn: Secret::new(format!("{scheme}://{key}@{host}{prefix}/1")),
         })
     }
@@ -510,6 +513,7 @@ pub(crate) struct Transport {
     configured: bool,
     credentials: Option<Credentials>,
     timeout: Duration,
+    fallback: Arc<Fallback>,
     before_send: Option<BeforeSend>,
     queue: OnceLock<Option<SyncSender<Item>>>,
     dropped: Arc<AtomicU64>,
@@ -522,12 +526,14 @@ pub(crate) struct Transport {
 }
 
 impl Transport {
-    pub(crate) fn new(config: &Config) -> Self {
+    /// `fallback` is the one that the client's pings use.
+    pub(crate) fn new(config: &Config, fallback: Arc<Fallback>) -> Self {
         let ingest_key = config.ingest_key().unwrap_or_default();
         Self {
             configured: !ingest_key.trim().is_empty(),
             credentials: Credentials::new(ingest_key, config.ingest_url()),
             timeout: config.ingest_timeout(),
+            fallback,
             before_send: config.before_send().cloned(),
             queue: OnceLock::new(),
             dropped: Arc::new(AtomicU64::new(0)),
@@ -670,8 +676,9 @@ impl Transport {
                     self.lost.clone(),
                     self.queued_bytes.clone(),
                 );
-                let worker = Worker::new(credentials, self.timeout, counters)
-                    .with_before_send(self.before_send.clone());
+                let worker =
+                    Worker::new(credentials, self.timeout, self.fallback.clone(), counters)
+                        .with_before_send(self.before_send.clone());
                 thread::Builder::new()
                     .name("cronitor-ingest".to_string())
                     .spawn(move || worker.run(receiver))
@@ -691,6 +698,7 @@ impl Transport {
 struct Worker {
     credentials: Credentials,
     timeout: Duration,
+    fallback: Arc<Fallback>,
     agent: ureq::Agent,
     dropped: Arc<AtomicU64>,
     lost: Arc<AtomicU64>,
@@ -706,11 +714,13 @@ impl Worker {
     fn new(
         credentials: Credentials,
         timeout: Duration,
+        fallback: Arc<Fallback>,
         (dropped, lost, queued_bytes): (Arc<AtomicU64>, Arc<AtomicU64>, Arc<AtomicUsize>),
     ) -> Self {
         Self {
             credentials,
             timeout,
+            fallback,
             agent: ureq::AgentBuilder::new()
                 .tls_connector(crate::tls::connector())
                 .redirects(0)
@@ -815,19 +825,21 @@ impl Worker {
         let Some(body) = gzip(&envelope) else {
             return false;
         };
-        let result = self
-            .agent
-            .post(&self.credentials.url)
-            .timeout(self.timeout)
-            .set("Content-Type", "application/x-sentry-envelope")
-            .set("Content-Encoding", "gzip")
-            .set("User-Agent", USER_AGENT)
-            // In `Authorization`, not `X-Sentry-Auth`: the HTTP client hides
-            // only `Authorization` and `Cookie` when it logs the request at
-            // DEBUG, so the key would be in the application's log.
-            .set("Authorization", &auth_header(&self.credentials.ingest_key))
-            .send_bytes(&body);
-        let response = match result {
+        let result = self.fallback.walk(&self.credentials.hosts, |host| {
+            self.agent
+                .post(&format!("{host}/e"))
+                .timeout(self.timeout)
+                .set("Content-Type", "application/x-sentry-envelope")
+                .set("Content-Encoding", "gzip")
+                .set("User-Agent", USER_AGENT)
+                // In `Authorization`, not `X-Sentry-Auth`: the HTTP client hides
+                // only `Authorization` and `Cookie` when it logs the request at
+                // DEBUG, so the key would be in the application's log.
+                .set("Authorization", &auth_header(&self.credentials.ingest_key))
+                .send_bytes(&body)
+                .map_err(Box::new)
+        });
+        let response = match result.map_err(|err| *err) {
             Ok(response) | Err(ureq::Error::Status(_, response)) => response,
             Err(err) => {
                 self.report_send_failure(format_args!(
@@ -893,15 +905,46 @@ mod tests {
     #[test]
     fn credentials_build_the_envelope_url_and_dsn() {
         let c = Credentials::new(KEY, "https://cronitor.link").unwrap();
-        assert_eq!(c.url, "https://cronitor.link/e");
+        assert_eq!(
+            c.hosts,
+            [
+                "https://ingest.monitor.io",
+                "https://cronitor.link",
+                "https://monitor.io"
+            ]
+        );
         assert_eq!(&*c.dsn, format!("https://{KEY}@cronitor.link/1"));
 
         let c = Credentials::new(KEY, "http://127.0.0.1:9000/proxy/x").unwrap();
-        assert_eq!(c.url, "http://127.0.0.1:9000/proxy/x/e");
+        assert_eq!(c.hosts, ["http://127.0.0.1:9000/proxy/x"]);
         assert_eq!(&*c.dsn, format!("http://{KEY}@127.0.0.1:9000/proxy/x/1"));
 
         let c = Credentials::new(KEY, "https://[::1]:8443").unwrap();
-        assert_eq!(c.url, "https://[::1]:8443/e");
+        assert_eq!(c.hosts, ["https://[::1]:8443"]);
+    }
+
+    #[test]
+    fn an_envelope_goes_on_to_the_host_that_answers() {
+        let server = httpmock::MockServer::start();
+        let envelopes = server.mock(|when, then| {
+            when.method(httpmock::Method::POST).path("/e");
+            then.status(200);
+        });
+        let mut credentials = Credentials::new(KEY, "https://ingest.monitor.io").unwrap();
+        // nothing listens on ports 9 and 1; the connections are refused
+        credentials.hosts = vec![
+            "http://127.0.0.1:9".to_string(),
+            "http://127.0.0.1:1".to_string(),
+            server.base_url(),
+        ];
+        let mut worker = Worker::new(
+            credentials,
+            Duration::from_secs(5),
+            Arc::default(),
+            Default::default(),
+        );
+        assert!(worker.deliver("0123456789abcdef0123456789abcdef", b"{}"));
+        envelopes.assert();
     }
 
     #[test]

@@ -253,8 +253,8 @@ fn send_ping(monitor: &Monitor, options: PingOptions) {
     let state = options.state_name();
     if let Err(err) = monitor.ping(options) {
         let mut reason = describe(&err);
-        if let Some(api_key) = monitor.api_key().filter(|k| !k.is_empty()) {
-            reason = reason.replace(api_key, "<api key>");
+        if let Some(key) = monitor.ping_key() {
+            reason = reason.replace(key, "<key>");
         }
         with_in_sdk(|| {
             log::error!(
