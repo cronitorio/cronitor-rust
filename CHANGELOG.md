@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## [3.3.0] - 2026-12-15
+
 - Send `User-Agent: monitorio-rust/<version> (<os>/<arch>)` with every request. Added `monitorio::user_agent()`; `USER_AGENT` stays the `monitorio-rust/<version>` token.
 
 ## [3.2.1] - 2026-12-12
