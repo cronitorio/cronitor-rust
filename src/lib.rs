@@ -96,7 +96,7 @@ pub use error::{Error, Result};
 pub use error_api::{
     ErrorApp, ErrorAppListOptions, ErrorEventsOptions, ErrorGroup, ErrorGroupListOptions,
 };
-pub use http::USER_AGENT;
+pub use http::{user_agent, USER_AGENT};
 pub use job::JobOptions;
 pub use monitor::{Monitor, PingOptions, State};
 pub use scope::{
