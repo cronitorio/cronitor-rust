@@ -20,7 +20,7 @@ use serde_json::{json, Map, Value};
 
 use crate::before_send::{BeforeSend, EventHint, EventKind};
 use crate::hosts::{ingest_hosts, Fallback};
-use crate::http::{describe_transport, USER_AGENT};
+use crate::http::{describe_transport, user_agent};
 use crate::stack::Recorded;
 use crate::util::{with_in_sdk, Secret};
 use crate::Config;
@@ -831,7 +831,7 @@ impl Worker {
                 .timeout(self.timeout)
                 .set("Content-Type", "application/x-sentry-envelope")
                 .set("Content-Encoding", "gzip")
-                .set("User-Agent", USER_AGENT)
+                .set("User-Agent", user_agent())
                 // In `Authorization`, not `X-Sentry-Auth`: the HTTP client hides
                 // only `Authorization` and `Cookie` when it logs the request at
                 // DEBUG, so the key would be in the application's log.

@@ -1,13 +1,26 @@
 //! Thin HTTP layer over `ureq` adding retries and Monitor.io's standard headers.
 
+use std::sync::OnceLock;
 use std::thread;
 use std::time::Duration;
 
 use crate::util::with_in_sdk;
 use crate::{Client, Error, Result};
 
-/// `User-Agent` sent with every request.
+/// The product token of the `User-Agent`: `monitorio-rust/<version>`.
 pub const USER_AGENT: &str = concat!("monitorio-rust/", env!("CARGO_PKG_VERSION"));
+
+/// `User-Agent` sent with every request: `monitorio-rust/<version> (<os>/<arch>)`.
+pub fn user_agent() -> &'static str {
+    static FULL: OnceLock<String> = OnceLock::new();
+    FULL.get_or_init(|| {
+        format!(
+            "{USER_AGENT} ({}/{})",
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        )
+    })
+}
 
 /// Number of retries after the initial attempt.
 pub(crate) const MAX_RETRIES: u32 = 3;
@@ -66,7 +79,7 @@ impl Client {
         retries: u32,
         retry_unanswered: bool,
     ) -> Result<ureq::Response, Box<ureq::Error>> {
-        let request = request.set("User-Agent", USER_AGENT);
+        let request = request.set("User-Agent", user_agent());
         let mut attempt = 0;
         loop {
             let result = match body {
